@@ -1,0 +1,45 @@
+.yui15-d08-card {
+    position: absolute;
+    left: 6vw;
+    top: 12vh;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.2em;
+    width: min(420px, 78vw);
+    margin: 0;
+    padding: 1.6em;
+    box-sizing: border-box;
+    transform: rotate(-3deg);
+    color: #335671;
+    background: repeating-linear-gradient(90deg, #7cbce3 0 15px, transparent 15px 22px, #efa9bc 22px 37px, transparent 37px 44px) top left / 100% 5px no-repeat, #fffdf4;
+    box-shadow: 0 2px #e3dbc5, 0 12px 24px #28446529;
+    pointer-events: none;
+    font: 600 clamp(15px, 2vw, 23px) "Segoe Print", "KaiTi", sans-serif;
+}
+.yui15-d08-card figcaption {
+    grid-column: 1 / -1;
+    font: var(--nk-type-row);
+    color: #507399;
+}
+.yui15-d08-card span {
+    text-align: center;
+    padding-bottom: .3em;
+    border-bottom: 2px solid #b2cfe3;
+    overflow-wrap: anywhere;
+}
+.yui15-d08-card .yui15-d08-sign {
+    border-bottom-style: dashed;
+    color: #a64d67;
+}
+
+/* Reserve a separate row for the real compact replies below the postcard. */
+#yui15-guide[data-frame] .yui15-d08-card {
+    left: 67.4%;
+    top: 14vh;
+    width: min(40vw, clamp(310px, 29vw, 452px));
+    transform: translateX(-50%) rotate(-3deg);
+}
+#yui15-guide[data-frame="right"] .yui15-d08-card {
+    left: 32.6%;
+    transform: translateX(-50%) rotate(3deg);
+}

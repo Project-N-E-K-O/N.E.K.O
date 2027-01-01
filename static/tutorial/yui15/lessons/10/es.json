@@ -1,0 +1,75 @@
+{
+  "title": "¿Quién mordió mi foto de carnet?",
+  "intro": "Elige una paleta en el editor de la tarjeta de personaje, arrástrala y prueba la otra variante.",
+  "outro": "Para volver, ve a «Personaje → Tarjeta de personaje → Editar portada». Cuando te guste el resultado, pulsa «Guardar cara de la tarjeta». El tutorial no guarda los cambios por ti.",
+  "steps": {
+    "star": [
+      "Pulsa la estrella de cuatro puntas",
+      "Pasa el cursor sobre el avatar para ver el menú rápido."
+    ],
+    "settings": [
+      "Abre «Ajustes»",
+      "Pulsa el engranaje del menú rápido."
+    ],
+    "character": [
+      "Elige «Personaje»",
+      "Busca la sección del personaje en los ajustes."
+    ],
+    "card": [
+      "Abre «Tarjeta de personaje»",
+      "Continúa en la ventana de tarjetas."
+    ],
+    "select": [
+      "Elige el personaje actual",
+      "Pulsa su imagen o su nombre para ver los detalles."
+    ],
+    "edit": [
+      "Elige «Editar portada»",
+      "Pasa el cursor sobre la portada y pulsa el botón de edición. No hace falta cambiar el perfil."
+    ],
+    "sugar": [
+      "Encuadra la cara y elige el dulce",
+      "Usa la rueda del ratón sobre la vista previa para ajustar el tamaño. Si se corta la cabeza, arrastra el retrato hacia abajo. Al ver toda la cara, pulsa la paleta rosa."
+    ],
+    "drag": [
+      "Acércala a la boca",
+      "Arrastra la paleta en la vista previa y suéltala donde te guste."
+    ],
+    "bite": [
+      "Pulsa «Cambiar variante»",
+      "Selecciona la paleta, cámbiala una vez en «Ajuste de pegatinas» y vuelve a la ventana principal para escuchar a Youyi."
+    ],
+    "choice": [
+      "¿Qué le dirías?",
+      "¿Dejamos la marca del mordisco?"
+    ],
+    "repair": [
+      "Vuelve a pulsar «Cambiar variante»",
+      "Regresa al editor, selecciona la misma paleta y cámbiala otra vez."
+    ],
+    "leave": [
+      "Sal del editor",
+      "Si solo estás practicando, cierra con ×. Si quieres conservar los cambios, guárdalos primero."
+    ],
+    "unavailable": [
+      "Por ahora, escucha la historia",
+      "No se detectó la selección del caramelo. Puedes intentarlo después en «Tarjeta de personaje → Editar portada»."
+    ],
+    "placement": [
+      "Tú eliges dónde va",
+      "No se detectó ningún movimiento. Aún puedes seleccionar la paleta y probar la otra variante."
+    ],
+    "unchanged": [
+      "No se detectó el cambio",
+      "Selecciona la paleta para que aparezca «Cambiar variante». La historia continúa."
+    ],
+    "returnHome": [
+      "Vuelve a la ventana principal y cierra los ajustes",
+      "Pulsa la × en la esquina superior derecha de los ajustes. Deja abierto el editor de la tarjeta."
+    ]
+  },
+  "labels": {
+    "restore": "Entonces devuelve el caramelo a su forma original.",
+    "keep": "Déjalo. Se nota que es tuyo."
+  }
+}

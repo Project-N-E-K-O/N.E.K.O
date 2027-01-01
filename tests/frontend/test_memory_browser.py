@@ -3852,7 +3852,7 @@ def test_memory_browser_guide_panel_skips_hidden_options_when_trapping_tab(
     running_server: str,
     seed_memory_file,
 ):
-    """One page, one row: the whole row replays it. The seven days are out of the keyboard's way until they are unfolded."""
+    """The fifteen day buttons join the keyboard order only when the guide is expanded."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser")
     _open_auxiliary_panel(mock_page, "guide")
@@ -3872,7 +3872,12 @@ def test_memory_browser_guide_panel_skips_hidden_options_when_trapping_tab(
         "click", "model_manager", "parameter_editor", "emotion_manager", "chara_manager", "settings", "voice_clone", "memory_browser",
     ]
 
-    # Tab goes: close, "replay all", the seven days' fold and its own replay; not into the folded days.
+    expect(week.locator(".memory-panel-name")).to_have_text("主页的十五天教程")
+    expect(week).to_have_attribute("aria-controls", "memory-guide-days")
+    expect(days).to_have_attribute("role", "group")
+    expect(days).to_have_attribute("aria-label", "只重看某一天")
+
+    # Tab skips all of the collapsed days and goes straight to the short guide.
     expect(panel).to_be_focused()
     mock_page.keyboard.press("Tab")
     expect(close_button).to_be_focused()
@@ -3891,16 +3896,22 @@ def test_memory_browser_guide_panel_skips_hidden_options_when_trapping_tab(
     mock_page.keyboard.press("Tab")
     expect(close_button).to_be_focused()
 
-    # unfolded: the seven days, each named in full, between the two halves of "day N"
+    # All fifteen days must be reachable in order, including the finale.
     week.click()
     expect(week).to_have_attribute("aria-expanded", "true")
     day_buttons = days.locator("[data-tutorial-reset='home-day']")
-    expect(day_buttons).to_have_text([str(day) for day in range(1, 8)])
-    expect(day_buttons.nth(2)).to_have_attribute("aria-label", "第 3 天")
-    expect(days).to_contain_text("第")
+    numbers = [str(day) for day in range(1, 16)]
+    expect(day_buttons).to_have_text(numbers)
+    assert day_buttons.evaluate_all("buttons => buttons.map(b => b.dataset.tutorialDay)") == numbers
+    expect(day_buttons.nth(2)).to_have_attribute("aria-label", "第 3 天 · 我保证不指挥")
+    expect(day_buttons.last).to_have_attribute("title", "第 15 天 · 教程小剧场 · 雨还没停？")
     week.press("Tab")
+    expect(_tutorial_row(mock_page, "home-all")).to_be_focused()
+    for button in day_buttons.all():
+        mock_page.keyboard.press("Tab")
+        expect(button).to_be_focused()
     mock_page.keyboard.press("Tab")
-    expect(day_buttons.first).to_be_focused()
+    expect(rows.first).to_be_focused()
     week.click()
     expect(week).to_have_attribute("aria-expanded", "false")
     assert days.evaluate("node => node.inert") is True
@@ -3940,6 +3951,23 @@ def test_memory_browser_small_panels_scroll_inside_a_low_window(
         ("import", "#external-memory-import-btn"),
     ):
         _open_auxiliary_panel(mock_page, name)
+        if name == "guide":
+            mock_page.locator("#memory-guide-week-toggle").click()
+            days = mock_page.locator("#memory-guide-days")
+            _settle_animations(days)
+            # The grid is clipped by its fold, so overflow can make a visible button unreachable.
+            buttons = days.locator("[data-tutorial-day]")
+            expect(buttons).to_have_count(15)
+            assert days.evaluate("""fold => {
+                const bounds = fold.getBoundingClientRect();
+                const boxes = [...fold.querySelectorAll('button')].map(b => b.getBoundingClientRect());
+                return boxes.at(-1).top > boxes[0].top && boxes.every((b, i) =>
+                    b.width > 0 && b.height > 0 && b.left >= bounds.left && b.right <= bounds.right
+                    && b.top >= bounds.top && b.bottom <= bounds.bottom
+                    && boxes.slice(0, i).every(p => b.left >= p.right || b.top >= p.bottom));
+            }"""), size
+            buttons.last.scroll_into_view_if_needed()
+            expect(buttons.last).to_be_in_viewport(ratio=1)
         box = mock_page.locator(f"#memory-{name}-panel").bounding_box()
         assert box["y"] + box["height"] <= size[1] and box["x"] + box["width"] <= size[0], (name, box)
         mock_page.locator(last).scroll_into_view_if_needed()
@@ -6586,76 +6614,76 @@ def test_memory_browser_reset_notice_replaces_open_notice_without_pending_promis
     }
 
 
+def _open_guide_with_progress(page: Page, running_server: str, memory_file: Path, *, stopped: bool = False):
+    """Seed the authoritative progress endpoint. Let the real schedule and reset APIs write back."""
+    _install_ready_memory_browser_routes(page, memory_file)
+    last_day = 15 if stopped else 8
+    seed = {
+        "version": 3, "legacyMigrationCompleted": True, "autoStopped": stopped,
+        "firstSeenDate": "2020-01-01", "lastAutoShownDate": f"2020-01-{last_day:02}",
+        "completedRounds": [d for d in range(1, last_day + 1) if d not in (2, 8)],
+        "skippedRounds": [2, 8], "lastAutoShownRound": last_day,
+        "lastEndState": {"day": last_day, "status": "completed" if stopped else "skipped"},
+    }
+    writes, choices = [], []
+
+    def progress(route):
+        if route.request.method == "PUT":
+            payload = route.request.post_data_json
+            assert payload["expectedRevision"] == len(writes) + 1
+            writes.append(payload["state"])
+        route.fulfill(json={
+            "ok": True, "initialized": True, "storeVersion": 1, "revision": len(writes) + 1,
+            "state": writes[-1] if writes else seed,
+        })
+
+    def guide_choice(route):
+        if route.request.method == "POST":
+            payload = route.request.post_data_json
+            assert payload["action"] == "choose" and payload["expectedRevision"] == len(choices)
+            choices.append(payload["choice"])
+        state = {"choice": choices[-1] if choices else None, "pending": False, "revision": len(choices)}
+        route.fulfill(json={"ok": True, "state": state} if route.request.method == "POST" else state)
+
+    page.route("**/api/seven-day-tutorial/state", progress)
+    page.route("**/api/click-guide/state", guide_choice)
+    page.goto(f"{running_server}/memory_browser")
+    original = page.evaluate("() => window.NekoSevenDayTutorialState.ready()")
+    assert all(original[k] == v for k, v in seed.items())
+    _open_auxiliary_panel(page, "guide")
+    return original, writes, choices
+
+
 @pytest.mark.frontend
-def test_memory_browser_all_tutorial_reset_includes_avatar_guide_state(
-    mock_page: Page,
-    running_server: str,
-    seed_memory_file,
-):
-    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.goto(f"{running_server}/memory_browser")
-    _open_auxiliary_panel(mock_page, "guide")
-    mock_page.evaluate(
-        """
-        () => {
-            window.__tutorialResetCalls = [];
-            window.AvatarFloatingGuideReset = Object.assign({}, window.AvatarFloatingGuideReset || {}, {
-                resetAllAvatarFloatingGuideDays: async (options) => {
-                    window.__tutorialResetCalls.push({ type: 'avatar', options });
-                }
-            });
-            window.resetTutorialForPage = async (pageKey) => {
-                window.__tutorialResetCalls.push({ type: 'legacy', pageKey });
-            };
-        }
-        """
-    )
-
-    _tutorial_row(mock_page, "all").click()
-    mock_page.wait_for_function("window.__tutorialResetCalls.length === 2")
-
-    assert mock_page.evaluate("window.__tutorialResetCalls") == [
-        {"type": "avatar", "options": {"source": "memory_browser_reset_all"}},
-        {"type": "legacy", "pageKey": "all"},
-    ]
-
-
-@pytest.mark.frontend
+@pytest.mark.parametrize("kind, source, message", [
+    ("all", "manual_all_tutorial_reset", "已重置所有引导，下次进入各页面时将重新显示引导。"),
+    ("home-all", "memory_browser_reset_home_all", "十五天教程已重置。刷新主页即可从第 1 天开始。"),
+])
 def test_memory_browser_home_all_reset_restarts_avatar_guide_from_day_one(
-    mock_page: Page,
-    running_server: str,
-    seed_memory_file,
+    mock_page: Page, running_server: str, seed_memory_file, kind, source, message,
 ):
-    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.goto(f"{running_server}/memory_browser")
-    _open_auxiliary_panel(mock_page, "guide")
-    mock_page.evaluate(
-        """
-        () => {
-            window.__tutorialResetCalls = [];
-            window.AvatarFloatingGuideReset = Object.assign({}, window.AvatarFloatingGuideReset || {}, {
-                resetAllAvatarFloatingGuideDays: async (options) => {
-                    window.__tutorialResetCalls.push({ type: 'avatar', options });
-                }
-            });
-            window.resetTutorialForPage = async (pageKey) => {
-                window.__tutorialResetCalls.push({ type: 'legacy', pageKey });
-            };
-        }
-        """
-    )
-
-    row = _tutorial_row(mock_page, "home-all")
-    expect(row).to_have_attribute("aria-label", "从第 1 天重看七天教程")
+    """Both full resets restart the calendar once. Only the global one also clears page guides."""
+    _, writes, choices = _open_guide_with_progress(mock_page, running_server, seed_memory_file, stopped=True)
+    row = _tutorial_row(mock_page, kind)
+    if kind == "home-all":
+        expect(row).to_have_attribute("aria-label", "从第 1 天重看十五天教程")
     row.click()
-    mock_page.wait_for_function("window.__tutorialResetCalls.length === 1")
-
-    assert mock_page.evaluate("window.__tutorialResetCalls") == [
-        {"type": "avatar", "options": {"source": "memory_browser_reset_home_all"}},
-    ]
-    _assert_tutorial_reset_notice(mock_page, "已重置主页 7 天新手教程，请重新加载 Neko 后从第 1 天开始。")
-    # the row that was pressed has the focus again once the notice is gone
+    _assert_tutorial_reset_notice(mock_page, message)
+    expect(row).not_to_have_attribute("aria-busy", "true")
     expect(row).to_be_focused()
+    assert choices == ["seven-day"]
+    assert len(writes) == 1
+    state = writes[0]
+    assert state == mock_page.evaluate("() => window.NekoSevenDayTutorialState.loadState()")
+    assert state["firstSeenDate"] == mock_page.evaluate("() => window.NekoSevenDayTutorialState.getTodayLocalDate()")
+    assert state["autoStopped"] is False
+    assert state["completedRounds"] == state["skippedRounds"] == []
+    assert state["pendingRound"] == state["manualResetRound"] == 1
+    assert state["lastAutoShownRound"] is None and state["lastAutoShownDate"] == ""
+    assert state["resetHistory"] == [{"day": "all", "source": source, "resetAt": state["updatedAt"]}]
+    assert mock_page.evaluate("localStorage.getItem('neko_tutorial_memory_browser')") == (
+        None if kind == "all" else "true"
+    )
 
 
 @pytest.mark.frontend
@@ -6664,10 +6692,7 @@ def test_avatar_guide_all_reset_refreshes_first_seen_date(
     running_server: str,
     seed_memory_file,
 ):
-    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.goto(f"{running_server}/memory_browser")
-    _open_auxiliary_panel(mock_page, "guide")
-
+    _, writes, _ = _open_guide_with_progress(mock_page, running_server, seed_memory_file)
     state = mock_page.evaluate(
         """
         async () => {
@@ -6698,6 +6723,7 @@ def test_avatar_guide_all_reset_refreshes_first_seen_date(
         """
     )
 
+    assert writes == [state["state"]]
     assert state["state"]["firstSeenDate"] == state["today"]
     assert state["state"]["completedRounds"] == []
     assert state["state"]["skippedRounds"] == []
@@ -6706,17 +6732,47 @@ def test_avatar_guide_all_reset_refreshes_first_seen_date(
 
 
 @pytest.mark.frontend
-def test_memory_browser_home_day_reset_uses_unified_avatar_reset_only(
+@pytest.mark.parametrize("stopped", [False, True], ids=["in-progress", "finished"])
+def test_memory_browser_home_day_replay_preserves_calendar_progress(
+    mock_page: Page, running_server: str, seed_memory_file, stopped,
+):
+    """Queue each lesson, including skipped, future and finale days, without resetting the calendar."""
+    original, writes, choices = _open_guide_with_progress(
+        mock_page, running_server, seed_memory_file, stopped=stopped,
+    )
+    mock_page.locator("#memory-guide-week-toggle").click()
+    history = []
+    for day in range(1, 16):
+        button = mock_page.locator(f"#memory-guide-days [data-tutorial-day='{day}']")
+        button.click()
+        _assert_tutorial_reset_notice(mock_page, f"已安排重播第 {day} 天，刷新主页即可开始。")
+        expect(button).to_be_focused()
+        assert choices == ["seven-day"] * day
+        assert len(writes) == day
+        saved = writes[-1]
+        assert saved["updatedAt"]
+        history.append({"day": day, "source": "yui15_replay", "resetAt": saved["updatedAt"]})
+        assert saved == {
+            **original, "manualResetRound": day, "resetHistory": history, "updatedAt": saved["updatedAt"],
+        }
+        assert mock_page.evaluate("""() => {
+            const api = window.NekoSevenDayTutorialState;
+            const state = api.loadState();
+            return [state, api.isReplayPending(state), api.getNextAutoRound(state)];
+        }""") == [saved, True, day]
+
+
+@pytest.mark.frontend
+def test_memory_browser_home_day_uses_avatar_reset_only_without_the_schedule(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
-    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.goto(f"{running_server}/memory_browser")
-    _open_auxiliary_panel(mock_page, "guide")
+    _, writes, choices = _open_guide_with_progress(mock_page, running_server, seed_memory_file)
     mock_page.evaluate(
         """
         () => {
+            window.NekoYui15Schedule = undefined;
             window.__tutorialResetCalls = [];
             window.AvatarFloatingGuideReset = Object.assign({}, window.AvatarFloatingGuideReset || {}, {
                 resetAvatarFloatingGuideDay: async (day, options) => {
@@ -6728,9 +6784,11 @@ def test_memory_browser_home_day_reset_uses_unified_avatar_reset_only(
     )
 
     mock_page.locator("#memory-guide-week-toggle").click()
-    mock_page.locator("#memory-guide-days [data-tutorial-day='3']").click()
-
-    mock_page.wait_for_function("window.__tutorialResetCalls.length === 1")
+    button = mock_page.locator("#memory-guide-days [data-tutorial-day='3']")
+    button.click()
+    expect(button).not_to_have_attribute("aria-busy", "true")
+    assert choices == ["seven-day"]
+    assert writes == []
     assert mock_page.evaluate("window.__tutorialResetCalls") == [
         {"type": "avatar-day", "day": 3, "options": {"source": "memory_browser_reset_select"}},
     ]
@@ -6750,32 +6808,58 @@ def test_memory_browser_guide_days_are_named_in_the_language_in_use(
     mock_page.locator("#memory-guide-week-toggle").click()
     before = mock_page.locator("[data-tutorial-day-before]")
     after = mock_page.locator("[data-tutorial-day-after]")
-    third = mock_page.locator("#memory-guide-days [data-tutorial-day='3']")
-    for language, words in (
-        ("zh-CN", ("第", "天", "第 3 天")), ("en", ("Day", "", "Day 3")), ("ko", ("", "일차", "3일차")),
+    buttons = mock_page.locator("#memory-guide-days [data-tutorial-day]")
+    static = Path(__file__).resolve().parents[2] / "static"
+    for language, pattern in (
+        ("zh-CN", "第 {} 天"), ("zh-TW", "第 {} 天"), ("en", "Day {}"), ("ko", "{}일차"),
+        ("ja", "{}日目"), ("ru", "День {}"), ("pt", "Dia {}"), ("es", "Día {}"),
     ):
+        locale = json.loads((static / "locales" / f"{language}.json").read_text(encoding="utf-8"))
+        labels = []
+        for day in range(1, 16):
+            title = locale["tutorial15"]["days"][f"d{day}"]
+            assert title.strip(), (language, day)
+            if day < 15:
+                lesson = static / "tutorial/yui15/lessons" / f"{day:02}" / f"{language}.json"
+                assert title == json.loads(lesson.read_text(encoding="utf-8"))["title"], (language, day)
+            labels.append(f"{pattern.format(day)} · {title}")
         mock_page.evaluate("language => window.i18next.changeLanguage(language)", language)
-        expect(third).to_have_attribute("aria-label", words[2])
-        expect(before).to_have_text(words[0])
-        expect(after).to_have_text(words[1])
-        expect(third).to_have_text("3")
+        expect(buttons.first).to_have_attribute("aria-label", labels[0])
+        expect(mock_page.locator("#memory-guide-week-toggle .memory-panel-name")).to_have_text(
+            locale["memory"]["guideSevenDay"]
+        )
+        expect(_tutorial_row(mock_page, "home-all")).to_have_attribute(
+            "aria-label", locale["memory"]["guideReplaySevenDay"]
+        )
+        prefix, suffix = pattern.split("{}")
+        expect(before).to_have_text(prefix.strip())
+        expect(after).to_have_text(suffix.strip())
+        expect(buttons).to_have_text([str(day) for day in range(1, 16)])
+        assert buttons.evaluate_all("bs => bs.map(b => b.getAttribute('aria-label'))") == labels, language
+        assert buttons.evaluate_all("bs => bs.map(b => b.title)") == labels, language
 
 
 @pytest.mark.frontend
 def test_memory_browser_guide_replays_the_click_guide_and_single_pages_from_their_rows(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
-    """The click guide has a row of its own and does what picking it in the old dialog did; so do the pages. One at a time."""
-    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.goto(f"{running_server}/memory_browser")
-    _open_auxiliary_panel(mock_page, "guide")
+    """The short guide and the individual page rows leave the long tutorial untouched."""
+    original, writes, choices = _open_guide_with_progress(mock_page, running_server, seed_memory_file)
     mock_page.evaluate(
         """() => {
             window.calls = [];
             window.clickGuideFails = false;
-            window.NekoClickGuideState = Object.assign({}, window.NekoClickGuideState, {
-                refresh: async () => { window.calls.push('refresh'); if (window.clickGuideFails) throw new Error('offline'); },
-                update: async (action, body) => { window.calls.push([action, body]); },
+            const guide = window.NekoClickGuideState;
+            window.NekoClickGuideState = Object.assign({}, guide, {
+                refresh: async () => {
+                    window.calls.push('refresh');
+                    if (window.clickGuideFails) throw new Error('offline');
+                    return guide.refresh();
+                },
+                update: async (action, body) => {
+                    window.calls.push([action, body]);
+                    return guide.update(action, body);
+                },
             });
             window.AvatarFloatingGuideReset = Object.assign({}, window.AvatarFloatingGuideReset, {
                 resetAllAvatarFloatingGuideDays: async () => { window.calls.push('seven-day'); },
@@ -6785,9 +6869,11 @@ def test_memory_browser_guide_replays_the_click_guide_and_single_pages_from_thei
     )
     click_row = _tutorial_row(mock_page, "click")
     click_row.click()
-    _assert_tutorial_reset_notice(mock_page, "点击引导已重置，刷新主页即可开始。七天教程进度保持不变。")
-    # the seven-day progress is left alone, and no dialog asks which of the two it is to be
+    _assert_tutorial_reset_notice(mock_page, "点击引导已重置，刷新主页即可开始。十五天教程进度保持不变。")
+    # The short guide must keep the long guide's progress without offering a choice dialog.
     assert mock_page.evaluate("window.calls") == ["refresh", ["choose", {"choice": "click"}]]
+    assert choices == ["click"]
+    assert mock_page.evaluate("() => window.NekoSevenDayTutorialState.loadState()") == original
     expect(mock_page.locator(".click-guide-choice")).to_have_count(0)
     expect(click_row).to_be_focused()
 
@@ -6795,6 +6881,7 @@ def test_memory_browser_guide_replays_the_click_guide_and_single_pages_from_thei
     click_row.click()
     _assert_tutorial_reset_notice(mock_page, "保存失败，请重试。")
     assert mock_page.evaluate("window.calls") == ["refresh"]
+    assert choices == ["click"]
 
     # A page's row passes the page on. Until that is through, nothing else is started.
     mock_page.evaluate("() => { window.calls = []; }")
@@ -6806,6 +6893,10 @@ def test_memory_browser_guide_replays_the_click_guide_and_single_pages_from_thei
     expect(_tutorial_row(mock_page, "settings")).not_to_have_attribute("aria-busy", "true")
     _tutorial_row(mock_page, "voice_clone").click()
     assert mock_page.evaluate("window.calls") == ["settings", "voice_clone"]
+    mock_page.evaluate("() => window.finishPage()")
+    expect(_tutorial_row(mock_page, "voice_clone")).not_to_have_attribute("aria-busy", "true")
+    assert mock_page.evaluate("() => window.NekoSevenDayTutorialState.loadState()") == original
+    assert writes == []
 
 
 @pytest.mark.frontend

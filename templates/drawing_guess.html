@@ -4,6 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title data-i18n="drawingGuess.title">你画我猜</title>
+  {% set drawing_practice = request is defined and request.query_params is defined and request.query_params.get('yui15_practice') == '1' %}
+  {% if drawing_practice %}
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  {% else %}
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search || '');
@@ -54,6 +58,7 @@
   <script src="/static/game/sdk/neko-minigame-same-origin-bootstrap.js?v={{ static_asset_version }}"></script>
   <script src="/static/game/sdk/neko-minigame-sdk.js?v={{ static_asset_version }}"></script>
   <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
+  {% endif %}
   <style>
     :root {
       color-scheme: light;
@@ -1926,9 +1931,20 @@
       }
     }
   </style>
-    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
+  {% if drawing_practice %}
+  <style>
+    .dg-page { grid-template-columns: minmax(0, 1fr); height: 100vh; padding: 0; }
+    .dg-main { grid-template-rows: minmax(0, 1fr); }
+    .dg-header, #next-round-button, #end-button, #eyedropper-button { display: none; }
+    @media (max-width: 390px) {
+      .dg-toolbar-title { display: none; }
+      .dg-toolbar { justify-content: center; padding: 8px; }
+      .dg-tool-menu { right: auto; left: 0; }
+    }
+  </style>
+  {% elif theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body{% if drawing_practice %} data-drawing-practice{% endif %}>
   <main class="dg-page">
     <section class="dg-main" aria-labelledby="drawing-guess-title">
       <header class="dg-header">
@@ -2069,6 +2085,7 @@
 
     </section>
 
+    <!-- {% if not drawing_practice %} -->
     <aside id="side-pane" class="dg-side">
       <section class="dg-panel dg-model-panel">
         <div id="model-stage" class="dg-model-stage" data-model-kind="loading" data-model-mood="idle" data-model-load-state="loading">
@@ -2119,6 +2136,7 @@
         </form>
       </section>
     </aside>
+    <!-- {% endif %} -->
   </main>
 
   <section id="color-panel" class="dg-color-panel" role="dialog" aria-label="Color" data-i18n-aria="drawingGuess.tools.color" hidden>
@@ -2163,6 +2181,7 @@
     </div>
   </section>
 
+  <!-- {% if not drawing_practice %} -->
   <section id="exit-confirm" class="dg-exit-confirm" role="dialog" aria-live="polite" aria-labelledby="exit-confirm-title" hidden>
     <h2 id="exit-confirm-title" data-i18n="drawingGuess.exitConfirm.title">要离开吗？</h2>
     <p data-i18n="drawingGuess.exitConfirm.message">最终结算已经整理好了。要离开这个小游戏页面吗？</p>
@@ -2246,6 +2265,7 @@
   <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-base"></script>
   <script src="/static/vrm/vrm-init.js?v={{ static_asset_version }}"></script>
   <script src="/static/mmd/mmd-init.js?v={{ static_asset_version }}"></script>
+  <!-- {% endif %} -->
   <script src="/static/game/games/drawing_guess/drawing-guess.js?v={{ static_asset_version }}"></script>
 </body>
 </html>

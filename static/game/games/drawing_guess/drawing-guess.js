@@ -207,6 +207,7 @@
     aiGuessAttempts: 0,
     maxAiGuessAttempts: 3,
     phase: 'tutorial',
+    localPractice: false,
     memoryConsent: 'none',
     aiSvg: '',
     aiDrawingPlan: null,
@@ -562,6 +563,7 @@
   }
 
   function queueSdkPreferenceWrite(name) {
+    if (state.localPractice) return;
     var channel = ensureSdkPreferenceChannels()[name];
     if (!channel) return;
     if (channel.writeRetryTimer) {
@@ -977,6 +979,7 @@
   }
 
   function isCanvasInteractionEnabled() {
+    if (state.localPractice) return state.phase === 'practice';
     return !!state.lanlanName
       && state.routeActive
       && !state.routeEnding
@@ -1020,6 +1023,16 @@
   }
 
   function updateControls() {
+    if (state.localPractice) {
+      var editable = isCanvasInteractionEnabled();
+      var ink = editable && state.hasDrawn && practiceHasInk();
+      els.doneButton.disabled = !ink;
+      els.clearCanvasButton.disabled = !editable;
+      els.undoTool.disabled = !editable || state.history.length <= 1;
+      els.redoTool.disabled = !editable || state.redo.length === 0;
+      els.canvas.dataset.practiceState = editable ? (ink ? 'drawn' : 'ready') : 'finished';
+      return;
+    }
     var lifecycleBusy = state.routeEnding || !!state.sdkStartPromise || !!state.sdkReconcilePromise;
     var memoryLocked = lifecycleBusy || !!(state.sdkClient && state.sdkClient.memory.consent.locked);
     var routeReady = !!state.lanlanName && state.routeActive && !lifecycleBusy;
@@ -5118,6 +5131,7 @@
   }
 
   function beginStroke(event) {
+    if (state.localPractice && !event.isTrusted) return;
     if (!isCanvasInteractionEnabled() || event.button !== 0) return;
     event.preventDefault();
     updateCanvasCursorPreview(event);
@@ -5139,6 +5153,7 @@
   }
 
   function moveStroke(event) {
+    if (state.localPractice && !event.isTrusted) return;
     updateCanvasCursorPreview(event);
     if (!state.isDrawing || !isCanvasInteractionEnabled()) return;
     event.preventDefault();
@@ -5150,6 +5165,7 @@
   }
 
   function endStroke(event) {
+    if (state.localPractice && !event.isTrusted) return;
     if (!state.isDrawing) return;
     event.preventDefault();
     state.isDrawing = false;
@@ -5376,22 +5392,23 @@
   }
 
   function bindEvents() {
-    els.tutorialStartButton.addEventListener('click', startGame);
-    els.nextRoundButton.addEventListener('click', startNextRound);
-    els.endButton.addEventListener('click', finishGame);
-    if (els.exitStayButton) els.exitStayButton.addEventListener('click', deferExitConfirm);
-    if (els.exitLeaveButton) els.exitLeaveButton.addEventListener('click', leaveDrawingGuessPage);
-    if (els.exitReopenButton) els.exitReopenButton.addEventListener('click', showExitConfirm);
-    els.doneButton.addEventListener('click', function () { submitDrawing(true); });
-    els.clearCanvasButton.addEventListener('click', function () {
-      if (isCanvasEditablePhase()) {
+    if (!state.localPractice) {
+      els.tutorialStartButton.addEventListener('click', startGame);
+      els.nextRoundButton.addEventListener('click', startNextRound);
+      els.endButton.addEventListener('click', finishGame);
+      if (els.exitStayButton) els.exitStayButton.addEventListener('click', deferExitConfirm);
+      if (els.exitLeaveButton) els.exitLeaveButton.addEventListener('click', leaveDrawingGuessPage);
+      if (els.exitReopenButton) els.exitReopenButton.addEventListener('click', showExitConfirm);
+      els.doneButton.addEventListener('click', function () { submitDrawing(true); });
+      els.clearCanvasButton.addEventListener('click', function () {
+        if (!isCanvasEditablePhase()) return;
         resetCanvas();
         pushCanvasContextForRoute(true);
         addMessage('drawingGuess.messages.canvasCleared', 'Canvas cleared.');
-      }
-    });
-    els.chatForm.addEventListener('submit', handleChatSubmit);
-    if (els.voiceRouteButton) els.voiceRouteButton.addEventListener('click', handleVoiceRouteButton);
+      });
+      els.chatForm.addEventListener('submit', handleChatSubmit);
+      if (els.voiceRouteButton) els.voiceRouteButton.addEventListener('click', handleVoiceRouteButton);
+    }
     els.brushTool.addEventListener('click', function () { setTool('brush'); });
     if (els.brushModeBrush) els.brushModeBrush.addEventListener('click', function () { setBrushToolKind('brush'); });
     if (els.brushModeBucket) els.brushModeBucket.addEventListener('click', function () { setBrushToolKind('bucket'); });
@@ -5461,6 +5478,7 @@
     els.canvas.addEventListener('pointercancel', endStroke);
     els.canvas.addEventListener('pointerenter', updateCanvasCursorPreview);
     els.canvas.addEventListener('pointerleave', hideSizePreview);
+    if (state.localPractice) return;
     document.querySelectorAll('input[name="memory-consent"]').forEach(function (input) {
       input.addEventListener('change', readMemoryConsent);
     });
@@ -5476,8 +5494,54 @@
     });
   }
 
+  function practiceHasInk() {
+    // The existing undo snapshot is in memory. Never encode an image for a round.
+    var frame = state.history[state.history.length - 1];
+    if (!frame) return false;
+    for (var i = 3; i < frame.data.length; i += 4) {
+      if (frame.data[i]) return true;
+    }
+    return false;
+  }
+
+  function initPractice() {
+    state.localPractice = true;
+    els.eyedropperButton = null;
+    state.phase = 'practice';
+    // Reuse the host's translations without booting another app or reading settings.
+    if (window.frameElement && typeof window.parent.t === 'function') {
+      document.documentElement.lang = window.frameElement.lang || document.documentElement.lang;
+      window.t = function (key) { return window.parent.t(key, { lng: document.documentElement.lang }); };
+      [['data-i18n', ''], ['data-i18n-aria', 'aria-label'], ['data-i18n-title', 'title']].forEach(function (pair) {
+        document.querySelectorAll('[' + pair[0] + ']').forEach(function (el) {
+          var key = el.getAttribute(pair[0]);
+          var value = window.t(key);
+          if (!value || key === value) return;
+          if (pair[1]) el.setAttribute(pair[1], value);
+          else if (!el.childElementCount) el.textContent = value;
+        });
+      });
+    }
+    setBrushColor(currentBrushColor());
+    syncBrushToolButton();
+    resetCanvas();
+    showCanvas();
+    els.clearCanvasButton.addEventListener('click', resetCanvas);
+    els.doneButton.addEventListener('click', function (event) {
+      if (!event.isTrusted || !isCanvasInteractionEnabled() || state.isDrawing || !practiceHasInk()) return;
+      state.phase = 'practice_done';
+      updateControls();
+      document.body.inert = true;
+    });
+    bindEvents();
+  }
+
   function init() {
     initEls();
+    if (document.body.hasAttribute('data-drawing-practice')) {
+      initPractice();
+      return;
+    }
     loadColorHistory();
     setBrushColor(currentBrushColor());
     renderColorHistory();

@@ -1,0 +1,59 @@
+{
+  "title": "Teste pro papel de dragão",
+  "intro": "Abra “Aparência de Chara” e escolha uma expressão pra Yui fazer o papel de dragão. É só uma prévia. Nenhum ajuste será salvo.",
+  "outro": "Se “Pré-visualização de movimento” não aparecer em “Aparência de Chara”, abra “Modelos”. Escolha uma expressão e clique em “Reproduzir” na linha da carinha pra testar por uns cinco segundos.",
+  "steps": {
+    "star": [
+      "Clique na estrela de quatro pontas",
+      "Ela fica ao lado da Yui e abre o painel de atalhos."
+    ],
+    "settings": [
+      "Clique em “Ajustes” na parte de baixo",
+      "Abra “Personagem” pra encontrar a aparência."
+    ],
+    "character": [
+      "Abra “Personagem” à esquerda",
+      "O cartão, a aparência e a voz têm ajustes separados."
+    ],
+    "model": [
+      "Clique em “Aparência de Chara”",
+      "A personalidade fica em “Cartão de personagem” e a voz em “Clone de voz”."
+    ],
+    "modelSettings": [
+      "Clique no gatinho ao lado do painel da direita",
+      "Em “Modelos”, procure “Pré-visualização de movimento”."
+    ],
+    "chooseExpr": [
+      "Clique na linha com o rosto sorridente",
+      "Em “Pré-visualização de movimento”, teste uma expressão da Yui."
+    ],
+    "pickExpression": [
+      "Escolha uma expressão da lista",
+      "Se aparecer “xxy”, teste os olhos de estrela. Pode escolher outra expressão também. Não precisa salvar."
+    ],
+    "play": [
+      "Clique em reproduzir, à direita",
+      "Observe os olhos dela."
+    ],
+    "revert": [
+      "Quando terminar, feche “Aparência de Chara”",
+      "A expressão volta ao normal em cerca de cinco segundos."
+    ],
+    "back": [
+      "De volta ao teste de elenco",
+      "Feche “Ajustes” ou pule esta etapa para deixar a janela aberta."
+    ],
+    "withoutPreview": [
+      "O teste continua",
+      "Desta vez, repare na joia. Pode fechar as janelas de ajustes e de aparência sem salvar."
+    ],
+    "choice": [
+      "O dragão quer a sua joia",
+      "Deixa a Yui encostar um pouquinho?"
+    ]
+  },
+  "labels": {
+    "lend": "Tá bom. Pode encostar só um pouquinho.",
+    "reject": "Dragão, você não passou no teste."
+  }
+}

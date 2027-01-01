@@ -1213,17 +1213,190 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
     }
 
+    type IcebreakerPrompt = ChoicePrompt & { seatStage?: 'question' | 'waiting' };
+
+    // Only the composer that accepted this story may answer it. Compact and
+    // full renderers also receive one another's IPC and retained replay data.
+    const retiredStories = new Set<string>();
+    let storyWatch: AbortController | undefined;
+    // Dismiss hides the panel immediately. The pet still has to finish
+    // route/end before this particular composer can submit ordinary text.
+    type StoryOwner = { name: string; mode?: string };
+    let storyOwner: StoryOwner | undefined;
+    let closingStory: (StoryOwner & { sessionId: string; timer: number; deadline: number }) | undefined;
+    function releaseClosingStory() {
+        if (closingStory) window.clearTimeout(closingStory.timer);
+        closingStory = undefined;
+    }
+    function awaitStoryEnd(sessionId: string) {
+        releaseClosingStory();
+        if (!storyOwner) return;
+        const timeout = 2800;
+        closingStory = {
+            ...storyOwner, sessionId, deadline: Date.now() + timeout,
+            timer: window.setTimeout(releaseClosingStory, timeout)
+        };
+    }
+    function storyEndPending() {
+        if (!closingStory) return false;
+        if (Date.now() >= closingStory.deadline || I.state?.choicePrompt || I.isCatLocalChatActive?.() || I.isVisitChatActive?.()
+            || I.getCurrentChatSurfaceMode?.() !== closingStory.mode || resolveCurrentLaunchCharacterName() !== closingStory.name) {
+            releaseClosingStory();
+            return false;
+        }
+        return true;
+    }
+    // Retain the original submit in this composer's ordinary rollback map
+    // until the controller accepts it or explicitly asks to restore it.
+    let icebreakerRequestId = '';
+    function forgetIcebreakerDraft() {
+        if (icebreakerRequestId && I.state) delete I.state.pendingRollbackDrafts[icebreakerRequestId];
+        icebreakerRequestId = '';
+    }
+    function retireStory(sessionId: string) {
+        retiredStories.add(sessionId);
+        if (retiredStories.size > 32) retiredStories.delete(retiredStories.values().next().value!);
+    }
+
+    function releaseStory() {
+        forgetIcebreakerDraft();
+        const prompt = I.state?.choicePrompt;
+        if (prompt?.story) retireStory(prompt.sessionId);
+        storyWatch?.abort();
+        storyWatch = undefined;
+        storyOwner = undefined;
+    }
+
+    function visibleStorySurface() {
+        const mode = I.getCurrentChatSurfaceMode?.();
+        if (document?.visibilityState === 'hidden' || I.getOverlay?.()?.hidden !== false
+            || window.__NEKO_IS_ELECTRON_PET__ || (mode !== 'compact' && mode !== 'full')
+            || I.pendingChatSurfaceMode?.mode === 'minimized' || I.getEffectiveComposerHidden?.()
+            || I.state?.homeTutorialInteractionLocked || I.state?.homeTutorialInputLocked
+            || I.state?.composerAttachments?.length || I.isVisitChatActive?.() || I.isCatLocalChatActive?.()) return false;
+        const path = window.location?.pathname;
+        if (path !== '/chat' && path !== '/chat_full') return true;
+        if (mode !== (path === '/chat_full' ? 'full' : 'compact')
+            || (mode === 'compact' && window.nekoChatWindow?.isCollapsed?.())) return false;
+        const snapshot = I.surfaceProtocol?.getLatestSnapshot?.();
+        return !snapshot || (snapshot.visible === true && snapshot.surfaceMode === mode
+            && (mode === 'full' || snapshot.compactPresentation === 'expanded')
+            && !snapshot.ownerLease && !snapshot.activeGameRoute?.active
+            && !snapshot.suppressions?.some(reason => reason !== 'cat-playground-ball'
+                && !(mode === 'full' && reason === 'full-selected')));
+    }
+
+    function dismissStory() {
+        const prompt = I.state?.choicePrompt;
+        if (!prompt?.story) return;
+        requireBinding(I, 'handleChoiceSelect')({
+            choice: 'dismiss', label: '', sessionId: prompt.sessionId, storyNode: prompt.story.node,
+            ...(prompt.story.turn !== undefined ? { storyTurn: prompt.story.turn } : {})
+        }, 'new_user_icebreaker');
+    }
+
+    function watchStory() {
+        if (storyWatch) return;
+        // The switch-complete event may already expose the next character.
+        // Only the owner at mount time can be waiting for this route to end.
+        storyOwner = { name: resolveCurrentLaunchCharacterName(), mode: I.getCurrentChatSurfaceMode?.() };
+        storyWatch = new AbortController();
+        const options = { signal: storyWatch.signal };
+        const verify = () => { if (!visibleStorySurface()) dismissStory(); };
+        for (const name of ['pagehide', 'react-chat-window:closed', 'react-chat-window:messages-cleared',
+            'react-chat-window:chat-surface-mode-change', 'neko-character-switch-settled', 'neko:theater-before-draft']) {
+            window.addEventListener(name, dismissStory, options);
+        }
+        document.addEventListener('visibilitychange', verify, options);
+        window.addEventListener('neko:chat-surface-state-snapshot', verify, options);
+        window.addEventListener('neko:yui15-story-mounted', event => {
+            const detail = (event as CustomEvent).detail;
+            const prompt: IcebreakerPrompt | null | undefined = I.state?.choicePrompt;
+            // React has the live draft, IME and hit-test state. The controller
+            // receives the failure too and owns route cleanup. Don't emit X twice.
+            if (prompt?.story && prompt.seatStage !== 'waiting' && detail?.ok === false
+                && detail.sessionId === prompt.sessionId && detail.storyNode === prompt.story.node
+                && (detail.turn === undefined || prompt.story.turn === undefined || detail.turn === prompt.story.turn)) {
+                requireBinding(I, 'clearIcebreakerChoicePrompt')(prompt.sessionId);
+            }
+        }, options);
+    }
+
+    function acceptStory(payload: IcebreakerPrompt, sessionId: string, waiting: boolean) {
+        const story = payload.story;
+        if (!story || payload.gameType !== 'new_user_icebreaker'
+            || !Number.isInteger(story.day) || story.day < 1 || story.day > 15
+            || (story.turn !== undefined && (!Number.isSafeInteger(story.turn) || story.turn < 1))
+            || !sessionId.startsWith('icebreaker-yui15-' + story.day + '-')
+            || !['root', 'A', 'B', 'AA', 'AB', 'BA', 'BB'].includes(story.node)
+            || !['open', 'one', 'fold'].includes(story.mode) || typeof story.line !== 'string') return false;
+        const current: IcebreakerPrompt | null | undefined = I.state?.choicePrompt;
+        if (current && (!current.story || current.sessionId !== sessionId)) return false;
+        // A free reply can revisit the same node. In that case the path
+        // alone cannot distinguish a delayed replay from the new question.
+        const priorTurn = current?.story?.turn;
+        if (priorTurn !== undefined && story.turn !== undefined && story.turn <= priorTurn) return false;
+        if (!visibleStorySurface()) {
+            if (current?.story) dismissStory();
+            else retireStory(sessionId);
+            return false;
+        }
+        if (story.ending !== undefined && typeof story.ending !== 'boolean') return false;
+        if (current?.story?.ending) return false;
+        if (story.ending) {
+            // Only the answered question can present its closing line. There
+            // is no new turn to claim and no option left to click.
+            return waiting && current?.seatStage === 'waiting' && current.story?.node === story.node
+                && story.mode === 'open' && !!story.line.trim();
+        }
+        if (current?.story) {
+            const node = current.story.node;
+            if (story.node === node) {
+                // A free reply can add a new line and reopen the same pair.
+                // Identical retained IPC must not unlock the old submitted pair.
+                return waiting ? current.seatStage !== 'waiting'
+                    : current.seatStage === 'waiting' && (story.line !== current.story.line
+                        || (priorTurn !== undefined && story.turn !== undefined));
+            }
+            // A repeated prompt must not reopen a consumed step or roll the story back.
+            const prefix = node === 'root' ? '' : node;
+            if (waiting || !story.node.startsWith(prefix) || story.node.length !== prefix.length + 1) return false;
+        } else if (waiting || story.node !== 'root') return false;
+        return true;
+    }
+
+    // Keep the gap closed locally as well, before the pet has received the
+    // answer over IPC. Only a new question or a clear can enable submission.
+    function consumeIcebreakerPrompt(prompt: IcebreakerPrompt): IcebreakerPrompt | null {
+        if (prompt.seatStage !== 'question' && !prompt.story) return null;
+        return {
+            source: 'new_user_icebreaker', gameType: prompt.gameType, sessionId: prompt.sessionId,
+            ...(prompt.story ? { story: prompt.story } : {}),
+            seatStage: 'waiting', options: []
+        };
+    }
+
     // 返回值交回 React：false（或兑现为 false 的 Promise）表示没发出去，紧凑条据此不再等她回复
     I.handleComposerSubmit = function handleComposerSubmit(payload) {
         requireHostFields(I, 'state');
-        if (
-            I.state.homeTutorialInteractionLocked
-            || I.state.homeTutorialInputLocked
-            || requireBinding(I, 'isHomeTutorialInteractionLocked')()
-            || requireBinding(I, 'getEffectiveComposerHidden')()
-        ) {
+        if (payload?.storyEnding === true) {
+            // React keeps this exact draft and returns focus to the ordinary
+            // editor. Don't race a regular send against the pet's route/end.
+            const prompt = I.state.choicePrompt;
+            if (prompt?.story?.ending && payload.sessionId === prompt.sessionId
+                && (payload.storyTurn === undefined || prompt.story.turn === undefined || payload.storyTurn === prompt.story.turn)
+                && payload.storyNode === prompt.story.node) dismissStory();
             return false;
         }
+        const locked = I.state.homeTutorialInteractionLocked || I.state.homeTutorialInputLocked
+            || requireBinding(I, 'isHomeTutorialInteractionLocked')() || requireBinding(I, 'getEffectiveComposerHidden')();
+        const waitingForEnd = storyEndPending();
+        const selected: IcebreakerPrompt | null = I.state.choicePrompt;
+        // A seat answer cannot reach its owner while this window is switching.
+        // Use the same deferred draft restore as a late story submission.
+        const switchingSeat = selected?.source === 'new_user_icebreaker' && !selected.story
+            && selected.seatStage === 'question' && guideHost.appState?.isSwitchingCatgirl === true;
+        if (locked && !switchingSeat && !waitingForEnd && !selected?.story && payload?.storyNode === undefined) return false;
         var requestId = payload && typeof payload.requestId === 'string' && payload.requestId
             ? payload.requestId
             : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
@@ -1235,6 +1408,19 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                 : 'button'
         };
 
+        const lostSurface = selected?.story && (locked || !visibleStorySurface());
+        if (lostSurface) dismissStory();
+        if (locked || switchingSeat || waitingForEnd || (payload?.storyNode !== undefined && (lostSurface || !selected?.story
+            || payload.sessionId !== selected.sessionId || payload.storyNode !== selected.story.node
+            || (payload.storyTurn !== undefined && selected.story.turn !== undefined && payload.storyTurn !== selected.story.turn)))) {
+            // React can still be submitting the previous paint after a clear
+            // or node change. Never redirect that draft to a different owner.
+            if (detail.text) {
+                I.state.pendingRollbackDrafts[detail.requestId] = detail.text;
+                window.setTimeout(() => requireBinding(I, 'rollbackLastDraft')(detail.requestId), 0);
+            }
+            return false;
+        }
         if (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive()) {
             if (!detail.text.trim()) return;
             if (typeof I.submitCatLocalChatText === 'function') {
@@ -1246,7 +1432,11 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
 
         var hasAttachments = I.state.composerAttachments && I.state.composerAttachments.length > 0;
-        if (!detail.text.trim() && !hasAttachments) return;
+        const hasText = !!detail.text.trim();
+        // Icebreakers only accept text. An attachment can enable Send even
+        // when no answer would reach the controller. Keep the question live.
+        if (!hasText && selected?.source === 'new_user_icebreaker') return false;
+        if (!hasText && !hasAttachments) return;
 
         // Clear stale GalGame options as soon as the user sends anything; the
         // next turn-end will trigger a fresh fetch if the mode is still on.
@@ -1260,7 +1450,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
 
         // Store last submitted text for rollback on RESPONSE_TOO_LONG
         // Preserve original whitespace so rollback restores exactly what the user typed
-        if (detail.text.trim()) {
+        if (hasText) {
             I.state.pendingRollbackDrafts[detail.requestId] = detail.text;
         } else {
             delete I.state.pendingRollbackDrafts[detail.requestId];
@@ -1283,30 +1473,36 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
 
         if (I.state.choicePrompt && I.state.choicePrompt.source === 'new_user_icebreaker') {
-            var prompt = I.state.choicePrompt;
+            var prompt: IcebreakerPrompt = I.state.choicePrompt;
+            if (prompt.seatStage === 'waiting') {
+                if (!prompt.story) forgetIcebreakerDraft();
+                // React clears its draft even on a rejected submit. Restore it
+                // after that render, without queueing or sending on their behalf.
+                window.setTimeout(() => requireBinding(I, 'rollbackLastDraft')(detail.requestId), 0);
+                return false;
+            }
             var icebreakerDetail = {
                 sessionId: prompt.sessionId || '',
+                ...(prompt.story ? { storyNode: prompt.story.node } : {}),
+                ...(prompt.story?.turn !== undefined ? { storyTurn: prompt.story.turn } : {}),
                 text: detail.text,
                 requestId: detail.requestId
             };
-            I.state.choicePrompt = null;
-            delete I.state.pendingRollbackDrafts[detail.requestId];
+            I.state.choicePrompt = consumeIcebreakerPrompt(prompt);
+            if (prompt.story || prompt.seatStage === 'question') icebreakerRequestId = detail.requestId;
+            else delete I.state.pendingRollbackDrafts[detail.requestId];
             requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer', 'extensions'] });
             window.dispatchEvent(new CustomEvent('neko:icebreaker-free-text-submitted', { detail: icebreakerDetail }));
             requireBinding(I, 'dispatchHostEvent')('icebreaker-free-text-submit', icebreakerDetail);
             try {
                 var interpage = window.appInterpage;
                 if (interpage && typeof interpage.postIcebreakerFreeTextSubmitted === 'function') {
-                    interpage.postIcebreakerFreeTextSubmitted({
-                        sessionId: icebreakerDetail.sessionId,
-                        text: icebreakerDetail.text,
-                        requestId: icebreakerDetail.requestId
-                    });
+                    interpage.postIcebreakerFreeTextSubmitted(icebreakerDetail);
                 }
             } catch (error) {
                 console.warn('[NewUserIcebreaker] free text broadcast failed:', error);
             }
-            requestAutoCollapseAfterAcceptedEnter(detail);
+            if (!prompt.story) requestAutoCollapseAfterAcceptedEnter(detail);
             return;
         }
 
@@ -2606,16 +2802,30 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         requireHostFields(I, 'state');
         if (!option || typeof option.choice !== 'string') return;
         if (source === 'new_user_icebreaker') {
-            var prompt = I.state.choicePrompt;
+            var prompt: IcebreakerPrompt | null = I.state.choicePrompt;
             if (!prompt || prompt.source !== 'new_user_icebreaker') return;
+            const dismiss = option.choice === 'dismiss';
+            if (prompt.story) {
+                if (option.sessionId !== undefined && option.sessionId !== prompt.sessionId) return;
+                if (option.storyNode !== undefined && option.storyNode !== prompt.story.node) return;
+                if (option.storyTurn !== undefined && prompt.story.turn !== undefined && option.storyTurn !== prompt.story.turn) return;
+                if (!dismiss && !visibleStorySurface()) return dismissStory();
+                if (!dismiss && (!option.sessionId || !option.storyNode
+                    || !prompt.options.some(o => o.choice === option.choice))) return;
+            } else if (dismiss || option.storyNode !== undefined) return;
+            if (!dismiss && prompt.seatStage === 'waiting') return;
             var detail = {
                 sessionId: option.sessionId || prompt.sessionId || '',
+                ...(prompt.story ? { storyNode: prompt.story.node } : {}),
+                ...(prompt.story?.turn !== undefined ? { storyTurn: prompt.story.turn } : {}),
                 gameType: prompt.gameType || 'new_user_icebreaker',
                 choice: option.choice,
                 label: option.label || '',
                 option: option
             };
-            I.state.choicePrompt = null;
+            if (dismiss) awaitStoryEnd(prompt.sessionId);
+            if (dismiss) releaseStory();
+            I.state.choicePrompt = dismiss ? null : consumeIcebreakerPrompt(prompt);
             requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
             window.dispatchEvent(new CustomEvent('neko:icebreaker-choice-selected', {
                 detail: detail
@@ -2624,13 +2834,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             try {
                 var interpage = window.appInterpage;
                 if (interpage && typeof interpage.postIcebreakerChoiceSelected === 'function') {
-                    interpage.postIcebreakerChoiceSelected({
-                        sessionId: detail.sessionId,
-                        gameType: detail.gameType,
-                        choice: detail.choice,
-                        label: detail.label,
-                        option: option
-                    });
+                    interpage.postIcebreakerChoiceSelected(detail);
                 }
             } catch (error) {
                 console.warn('[NewUserIcebreaker] choice broadcast failed:', error);
@@ -2886,6 +3090,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             console.warn('[MiniGameInvite] all options filtered out, skipping render', payload);
             return;
         }
+        dismissStory();
+        releaseClosingStory();
         I.state.choicePrompt = {
             source: 'mini_game_invite',
             sessionId: sessionId,
@@ -2940,37 +3146,83 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
     // null，视觉等同于尚未下发），其他 source 或已到点的照常返回。
     I.getRevealedChoicePrompt = function getRevealedChoicePrompt() {
         requireHostFields(I, 'state');
-        var prompt = I.state.choicePrompt;
-        if (!prompt) return null;
+        var prompt: IcebreakerPrompt | null = I.state.choicePrompt;
+        if (!prompt || (prompt.seatStage === 'waiting' && !prompt.story?.ending)) return null;
         // 串门接管输入框期间不出选项按钮（小游戏邀请等：点了会让正在接待客人的她去开普通活动）
         if (typeof I.isVisitChatActive === 'function' && I.isVisitChatActive()) return null;
         if (prompt.revealAt && Date.now() < prompt.revealAt) return null;
         return prompt;
     }
 
-    I.setNewUserIcebreakerPrompt = function setNewUserIcebreakerPrompt(payload) {
+    I.setNewUserIcebreakerPrompt = function setNewUserIcebreakerPrompt(payload: IcebreakerPrompt) {
         requireHostFields(I, 'state');
         if (!payload) return;
         var sessionId = String(payload.sessionId || '');
-        if (!sessionId) return;
+        if (!sessionId || retiredStories.has(sessionId)) return;
         var rawOptions = Array.isArray(payload.options) ? payload.options : [];
-        if (!rawOptions.length) return;
+        var seatStage = payload.gameType === 'new_user_icebreaker' ? payload.seatStage : undefined;
+        var waiting = seatStage === 'waiting' && Array.isArray(payload.options) && !rawOptions.length;
+        if (!rawOptions.length && !waiting) return;
+        if ((payload.story || sessionId.startsWith('icebreaker-yui15-'))
+            && !acceptStory(payload, sessionId, waiting)) return;
+        const story = payload.story;
         var cleanedOptions = rawOptions.map(function (o) {
             return {
                 choice: String((o && o.choice) || ''),
                 label: String((o && o.label) || ''),
+                ...(story ? { storyNode: story.node } : {}),
+                ...(story?.turn !== undefined ? { storyTurn: story.turn } : {}),
                 sessionId: sessionId
             };
         }).filter(function (o) { return o.choice && o.label; });
-        if (!cleanedOptions.length) {
+        if (!cleanedOptions.length && !waiting) {
             console.warn('[NewUserIcebreaker] all options filtered out, skipping render', payload);
             return;
         }
+        let retryRequestId: string | undefined;
+        if (story) {
+            if (!waiting && (cleanedOptions.length !== 2
+                || !cleanedOptions.some(o => o.choice === 'A') || !cleanedOptions.some(o => o.choice === 'B'))) return;
+            if (!waiting || story.ending) forgetIcebreakerDraft();
+            watchStory();
+        } else {
+            dismissStory();
+            // A standalone chat may have submitted before learning the pet
+            // was switching. Only that same unanswered draft can be restored.
+            const current: IcebreakerPrompt | null = I.state.choicePrompt;
+            if (seatStage === 'question' && current?.sessionId === sessionId && !current.story
+                && current.seatStage === 'waiting' && icebreakerRequestId && payload.retryRequestId === icebreakerRequestId
+                && !I.state.rollbackDraft) {
+                requireBinding(I, 'rollbackLastDraft')(icebreakerRequestId);
+            }
+            // Playback can reveal the same options again while this renderer
+            // is still restoring. Do not carry a retry into a different question.
+            if (seatStage === 'question') {
+                if (!current) retryRequestId = payload.retryRequestId;
+                else if (!current.story && current.sessionId === sessionId && current.seatStage === 'question'
+                    && current.options.length === cleanedOptions.length && current.options.every((option, i) =>
+                        option.choice === cleanedOptions[i].choice && option.label === cleanedOptions[i].label)) {
+                    retryRequestId = payload.retryRequestId ?? current.retryRequestId;
+                }
+            }
+            // A waiting echo from the pet acknowledges a normal submission.
+            forgetIcebreakerDraft();
+        }
+        releaseClosingStory();
         var revealDelayMs = Number(payload.revealDelayMs) || 0;
         I.state.choicePrompt = {
             source: 'new_user_icebreaker',
+            ...(story ? { story: {
+                day: story.day, node: story.node, mode: story.mode, line: story.line,
+                ...(story.turn !== undefined ? { turn: story.turn } : {}),
+                ...(story.ending !== undefined ? { ending: story.ending } : {})
+            } } : {}),
             sessionId: sessionId,
             gameType: String(payload.gameType || 'new_user_icebreaker'),
+            ...(waiting || seatStage === 'question' ? { seatStage } : {}),
+            ...(retryRequestId ? { retryRequestId } : {}),
+            ...(payload.day1SeatHint === 'seat' || payload.day1SeatHint === 'reply' || payload.day1SeatHint === 'hide'
+                ? { day1SeatHint: payload.day1SeatHint } : {}),
             options: cleanedOptions,
             revealAt: revealDelayMs > 0 ? Date.now() + revealDelayMs : 0
         };
@@ -3000,6 +3252,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         var normalizedSource = String(source || '');
         if (!normalizedSource) return false;
         if (normalizedSource !== 'new_user_icebreaker') return false;
+        releaseClosingStory();
         var hasMatchingPrompt = !!(
             I.state.choicePrompt
             && I.state.choicePrompt.source === normalizedSource
@@ -3010,6 +3263,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             window.console.debug('[NewUserIcebreaker] clearChoicePromptBySource:', normalizedSource, reason || '');
         }
         if (hasMatchingPrompt) {
+            releaseStory();
             I.state.choicePrompt = null;
         }
         I.state.pendingIcebreakerGalgameHandoffMessageId = '';
@@ -3022,10 +3276,26 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         return true;
     }
 
-    I.clearIcebreakerChoicePrompt = function clearIcebreakerChoicePrompt(sessionId) {
+    I.clearIcebreakerChoicePrompt = function clearIcebreakerChoicePrompt(sessionId, options) {
         requireHostFields(I, 'state');
-        if (!I.state.choicePrompt || I.state.choicePrompt.source !== 'new_user_icebreaker') return false;
-        if (sessionId && I.state.choicePrompt.sessionId !== String(sessionId)) return false;
+        // The character switch may have cleared the live prompt while its
+        // rollback snapshot still holds this seat. Remember the exact exit.
+        if (sessionId?.startsWith('icebreaker-day1-candy-') && !options?.retryRequestId) retireStory(sessionId);
+        if (closingStory && closingStory.sessionId === sessionId) {
+            releaseClosingStory();
+            return true;
+        }
+        const prompt: IcebreakerPrompt | null = I.state.choicePrompt;
+        if (!prompt || prompt.source !== 'new_user_icebreaker') return false;
+        if (sessionId && prompt.sessionId !== String(sessionId)) return false;
+        if (options?.retryRequestId) {
+            if (!prompt.story || sessionId !== prompt.sessionId || prompt.seatStage !== 'waiting'
+                || icebreakerRequestId !== options.retryRequestId) return false;
+            // An early second Enter may already have restored a newer draft.
+            // React additionally checks live edits before applying a rollback.
+            if (!I.state.rollbackDraft && visibleStorySurface()) requireBinding(I, 'rollbackLastDraft')(icebreakerRequestId);
+        }
+        releaseStory();
         I.state.choicePrompt = null;
         if (choicePromptRevealTimer) {
             window.clearTimeout(choicePromptRevealTimer);
@@ -3595,6 +3865,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         var wasEffectiveHidden = requireBinding(I, 'getEffectiveComposerHidden')();
         var previousAttachmentsVisible = requireBinding(I, 'getEffectiveComposerAttachmentsVisible')();
         I.state.composerHidden = next;
+        if (next) dismissStory();
         var effectiveChanged = wasEffectiveHidden !== requireBinding(I, 'getEffectiveComposerHidden')();
         if (effectiveChanged) {
             requireBinding(I, 'syncComposerAttachmentsVisibility')(previousAttachmentsVisible);
@@ -3630,6 +3901,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             return;
         }
         I.state.goodbyeComposerHidden = next;
+        if (next) dismissStory();
         var isEffectiveHidden = requireBinding(I, 'getEffectiveComposerHidden')();
         var restoredEffectiveComposer = wasEffectiveHidden && !isEffectiveHidden;
         requireBinding(I, 'syncComposerAttachmentsVisibility')(previousAttachmentsVisible);
@@ -3683,17 +3955,45 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
     }
 
+    // The 15-day guide briefly takes the startup lock before its own local
+    // composer opens. Keep only the owner of a visible, already open input.
+    const guideHost = window as MessageWindow & {
+        NekoYui15Schedule?: { readonly active: boolean };
+        appState?: { isSwitchingCatgirl?: boolean };
+    };
+    let pendingPractice: { inputOwner?: string } | null = null;
+    function visibleCompactOwner() {
+        requireHostFields(I, 'state');
+        if (guideHost.appState?.isSwitchingCatgirl || I.state.homeTutorialInputLocked
+            || isTheaterPresentationActive(I.state.viewProps)
+            || I.getCurrentChatSurfaceMode?.() !== 'compact' || I.getOverlay?.()?.hidden !== false) return '';
+        return resolveCurrentLaunchCharacterName();
+    }
+
     I.setHomeTutorialInteractionLocked = function setHomeTutorialInteractionLocked(locked, reason) {
         requireHostFields(I, 'state');
-        void reason;
         var next = !!locked;
         if (I.state.homeTutorialInteractionLocked === next) {
             return;
         }
+        if (next) {
+            pendingPractice = reason === 'tutorial-pending' && guideHost.NekoYui15Schedule?.active ? {} : null;
+        }
         if (next && requireBinding(I, 'getCurrentCompactChatState')() === 'input') {
+            if (pendingPractice && I.homeTutorialCompactChatStateSnapshot === null) {
+                const owner = visibleCompactOwner();
+                if (owner) {
+                    requireBinding(I, 'captureHomeTutorialCompactChatState')();
+                    pendingPractice.inputOwner = owner;
+                }
+            }
             requireBinding(I, 'resetCompactChatState')();
         }
+        if (!next && pendingPractice?.inputOwner && pendingPractice.inputOwner !== visibleCompactOwner()) {
+            I.homeTutorialCompactChatStateSnapshot = null;
+        }
         I.state.homeTutorialInteractionLocked = next;
+        if (next) dismissStory();
         if (!next && !I.state.homeTutorialInputLocked) {
             requireBinding(I, 'restoreHomeTutorialCompactChatState')(true);
         }
@@ -3701,7 +4001,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             compactChatState: requireBinding(I, 'getCurrentCompactChatState')(),
             composerDisabled: !!next
         });
-        syncTutorialGalgameSuppression();
+        // The practice surface supplies local choices. Disabling the ordinary
+        // mode here would discard the live options and abort its pending fetch.
+        if (!pendingPractice || I.state.homeTutorialInputLocked) syncTutorialGalgameSuppression();
+        if (!next) pendingPractice = null;
         requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
     }
 
@@ -3717,6 +4020,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             requireBinding(I, 'resetCompactChatState')();
         }
         I.state.homeTutorialInputLocked = next;
+        if (next) dismissStory();
         if (!next && !I.state.homeTutorialInteractionLocked) {
             requireBinding(I, 'restoreHomeTutorialCompactChatState')(true);
         }
@@ -3756,6 +4060,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                 };
             }).filter(attachment => attachment !== null)
             : [];
+        // The story route only accepts text. Keep any new attachment in the
+        // ordinary composer instead of turning it into a blank story answer.
+        if (I.state.composerAttachments.length) dismissStory();
         requireBinding(I, 'syncComposerAttachmentsVisibility')(previousVisible);
         requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer'] });
         return I.state.composerAttachments;
@@ -3857,10 +4164,25 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         return nextSortKey;
     }
 
+    // Normalized history deliberately omits icebreaker metadata. Keep just
+    // the owner of an accepted answer, local to the lifetime of that message.
+    const seatAnswerOwners = new WeakMap<HostMessage, string>();
     I.appendMessage = function appendMessage(message) {
         requireHostFields(I, 'state');
         var normalized = requireBinding(I, 'normalizeMessage')(message, getNextAppendSortKey());
         if (!normalized || !retainIncomingMessage(normalized)) return null;
+        // A rebuilt pet can retry a recording already displayed in a surviving
+        // chat window. Acknowledge it without adding a second history entry.
+        if (normalized.role === 'assistant' && message?.icebreaker?.source === 'new_user_icebreaker'
+            && message.icebreaker.seatSessionId && message.id) {
+            const id = normalized.id;
+            const existing = I.state.messages.find(row => row.id === id && row.role === 'assistant');
+            if (existing) return existing;
+        }
+        if (normalized.role === 'user' && normalized.status !== 'failed'
+            && message?.icebreaker?.source === 'new_user_icebreaker' && message.icebreaker.seatSessionId) {
+            seatAnswerOwners.set(normalized, message.icebreaker.seatSessionId);
+        }
 
         var sortedMessages = requireBinding(I, 'sortMessages')(I.state.messages.concat([normalized]));
         var evictedIds = [];
@@ -4056,7 +4378,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         // 会按新 lanlan_name 查旧 session_id 直接 expired。dedupe set 也清，防止
         // 上一会话的 launched 标记错误地阻断新会话同 session_id 的 launch（虽然
         // session_id 是 uuid 实际撞概率几乎 0，对偶清理更干净）。codex P2 指出。
+        forgetIcebreakerDraft();
         I.state.choicePrompt = null;
+        releaseClosingStory();
         I.state._launchedMiniGameSessionIds = Object.create(null);
         // 角色切换或清空聊天后允许再次按角色从 sessionStorage 恢复 Web 端已终态的使魔询问卡片。
         Object.keys(restoredWebAskChars).forEach(function (key) {
@@ -4068,6 +4392,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
     function cloneChoicePrompt(prompt: ChoicePrompt | null) {
         if (!prompt || typeof prompt !== 'object') return null;
         return Object.assign({}, prompt, {
+            ...(prompt.story ? { story: { ...prompt.story } } : {}),
             options: Array.isArray(prompt.options)
                 ? prompt.options.map(function (opt) {
                     return opt && typeof opt === 'object' ? Object.assign({}, opt) : opt;
@@ -4119,6 +4444,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
     }
     I.isLiveAssistantTurnComplete = isLiveAssistantTurnComplete;
 
+    // Keep unaccepted text local to this renderer and out of serialized
+    // snapshots. A successful switch drops the snapshot without a restore.
+    const seatSwitchDrafts = new WeakMap<SwitchSnapshot, { sessionId: string; requestId: string; text: string }>();
+
     I.captureSwitchSnapshot = function captureSwitchSnapshot() {
         requireHostFields(I, 'state');
         var pipelineForSnap = window.AssistantTurnPipeline;
@@ -4148,7 +4477,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             || pipelineTurnUnsealedAtCapture
             || lifecycleTurnActiveAtCapture
         );
-        return {
+        const snapshot: SwitchSnapshot = {
             messages: I.state.messages.map<HostMessage>(requireBinding(I, 'cloneMessage')),
             choicePrompt: cloneChoicePrompt(I.state.choicePrompt),
             launchedMiniGameSessionIds: Object.keys(I.state._launchedMiniGameSessionIds || {}),
@@ -4168,6 +4497,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             ),
             hadIncompleteAssistantTurn: hadIncompleteAssistantTurn
         };
+        const prompt: IcebreakerPrompt | null = snapshot.choicePrompt;
+        if (prompt?.source === 'new_user_icebreaker' && !prompt.story && prompt.seatStage === 'waiting'
+            && icebreakerRequestId) {
+            const text = I.state.pendingRollbackDrafts[icebreakerRequestId];
+            if (text) seatSwitchDrafts.set(snapshot, { sessionId: prompt.sessionId, requestId: icebreakerRequestId, text });
+        }
+        return snapshot;
     }
 
     I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot: SwitchSnapshot, options?: SwitchOptions) {
@@ -4195,6 +4531,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             }
         });
         var nextPostClearSortKey = maxSnapshotSortKey + 1;
+        const seatDraft = seatSwitchDrafts.get(snapshot);
+        seatSwitchDrafts.delete(snapshot);
+        let seatAnswerAccepted = false;
         var postClearMessages: HostMessage[] = [];
         liveMessages.forEach(function (msg) {
             if (!msg) return;
@@ -4203,6 +4542,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             if (msgId) seenIds[msgId] = true;
             var cloned = requireBinding(I, 'cloneMessage')(msg);
             if (!cloned) return;
+            if (seatDraft && seatAnswerOwners.get(msg) === seatDraft.sessionId) seatAnswerAccepted = true;
             cloned.sortKey = nextPostClearSortKey++;
             postClearMessages.push(cloned);
         });
@@ -4235,9 +4575,29 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             }
         }
 
-        if (!I.state.choicePrompt && snapshot.choicePrompt) {
+        const hadLivePrompt = !!I.state.choicePrompt;
+        // Story prompts belong to a live renderer. A character-switch rollback
+        // may restore history, but cannot resurrect an already dismissed route.
+        if (!I.state.choicePrompt && snapshot.choicePrompt && !retiredStories.has(snapshot.choicePrompt.sessionId)
+            && (!snapshot.choicePrompt.story || (storyWatch && visibleStorySurface()))) {
             I.state.choicePrompt = cloneChoicePrompt(snapshot.choicePrompt);
+            // Restoring a draft can bring back the options, not the first-use hint.
+            if (I.state.choicePrompt) delete I.state.choicePrompt.day1SeatHint;
             scheduleChoicePromptReveal();
+        }
+
+        const prompt: IcebreakerPrompt | null = I.state.choicePrompt;
+        if (seatDraft && prompt?.sessionId === seatDraft.sessionId && prompt.source === 'new_user_icebreaker'
+            && !prompt.story && !retiredStories.has(prompt.sessionId) && !seatAnswerAccepted
+            && !icebreakerRequestId && !I.state.rollbackDraft && !I.state.pendingRollbackDrafts[seatDraft.requestId]) {
+            // A waiting echo from the pet means acceptance. Only a restored
+            // wait or a matching retry may recover the original submission.
+            const retry = prompt.seatStage === 'question' && prompt.retryRequestId === seatDraft.requestId;
+            if (retry || (!hadLivePrompt && prompt.seatStage === 'waiting')) {
+                I.state.pendingRollbackDrafts[seatDraft.requestId] = seatDraft.text;
+                if (retry) requireBinding(I, 'rollbackLastDraft')(seatDraft.requestId);
+                else icebreakerRequestId = seatDraft.requestId;
+            }
         }
 
         if (Array.isArray(snapshot.launchedMiniGameSessionIds) && snapshot.launchedMiniGameSessionIds.length > 0) {

@@ -1,0 +1,50 @@
+{
+  "title": "Copo, responda!",
+  "intro": "Encontre a entrada do painel de plugins e pare uma única tarefa de prática local.",
+  "outro": "Veja o status em “Plugins” no NekoPower. O × de cada linha para só aquela tarefa.",
+  "steps": {
+    "star": [
+      "Clique na estrela de quatro pontas",
+      "Ela fica ao lado da Yui e abre o painel de atalhos."
+    ],
+    "power": [
+      "Clique no nome “NekoPower”",
+      "Esta demonstração mostra a entrada sem abrir o painel. Não clique na estrela da direita, que liga ou desliga tudo."
+    ],
+    "fold": [
+      "Clique outra vez na estrela de quatro pontas",
+      "Feche o painel de atalhos."
+    ],
+    "plugins": [
+      "Veja o status em “Plugins”",
+      "No painel, clique em “Plugins” à esquerda para ver o que está em execução. Na história, o lembrete de beber água está desligado."
+    ],
+    "withoutConsole": [
+      "Vamos seguir com o copo",
+      "Vamos pular o painel. Na história, o lembrete está desligado. Seus plugins ficam como estão."
+    ],
+    "sill": [
+      "Clique na estrela perto da janela de prática",
+      "Abra a tarefa de exemplo para ler o que a Yui escreveu. As tarefas reais ficam de fora."
+    ],
+    "stop": [
+      "Clique no × à direita da tarefa",
+      "Pare só esta tarefa. “Parar tudo” também afeta as outras."
+    ],
+    "withoutHud": [
+      "De volta ao copo",
+      "Vamos pular o painel de tarefas. No uso normal, clique no × à direita de uma tarefa para parar só aquela."
+    ],
+    "choice": [
+      "Sua vez de responder",
+      "Fale pelo copo ou tome logo um gole."
+    ]
+  },
+  "labels": {
+    "practice": "Prática local",
+    "task": "Ensaio · 30 lembretes de beber água",
+    "line": "1. Prezado copo, por favor…",
+    "report": "Aqui é o copo. Continuo cheio!",
+    "toast": "Toma um gole comigo?"
+  }
+}

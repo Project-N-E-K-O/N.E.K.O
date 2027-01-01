@@ -1,0 +1,51 @@
+.yui15-d04-box {
+    position: fixed;
+    left: clamp(14px, 12vw, 180px);
+    bottom: 20vh;
+    box-sizing: border-box;
+    width: min(260px, 43vw);
+    padding: 28px 16px 20px;
+    pointer-events: none;
+    text-align: center;
+    color: #553722;
+    background: linear-gradient(90deg, #e2b17c 45%, #f3d7ac 45% 55%, #e2b17c 55%);
+    border: 2px solid #b6804c;
+    border-radius: 6px;
+    box-shadow: inset 0 15px #c8945c, 0 8px 12px #5537222e;
+    transform: rotate(-4deg);
+    font-size: clamp(15px, 2vw, 23px);
+    overflow-wrap: anywhere;
+}
+.yui15-d04-box b {
+    display: block;
+    margin: 10px auto 0;
+    padding: 6px 8px;
+    color: transparent;
+    background: #fff6da;
+    border: 1px dashed #b6804c;
+}
+.yui15-d04-box.yui15-d04-open b,
+.yui15-d04-box.yui15-d04-reveal b { color: #553722; }
+
+/* The sign begins under the edge of the skirt. After the hover exercise
+   it slides clear, including when the user's hover fading is disabled. */
+body > .yui15-d04-box {
+    --skirt: 57vw;
+    --open: 69vw;
+    z-index: 4;
+    left: var(--skirt);
+    top: 62vh;
+    bottom: auto;
+    width: clamp(min(188px, 44vw), 24vw, 260px);
+    padding: clamp(18px, 2.6vh, 28px) clamp(8px, 1vw, 16px) clamp(10px, 2vh, 20px);
+    font-size: clamp(15px, 1.48vw, 23px);
+    transform: translate(-50%, -50%) rotate(-4deg);
+}
+body:has(> #yui15-guide[data-frame="right"]) > .yui15-d04-box {
+    --skirt: 43vw;
+    --open: 31vw;
+}
+body > .yui15-d04-box.yui15-d04-open { left: var(--open); z-index: 11; }
+@media (prefers-reduced-motion: no-preference) {
+    body > .yui15-d04-box { transition: left .38s ease-out; }
+}

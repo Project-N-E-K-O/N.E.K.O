@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "好，我什么都没听见。咚咚，纸箱里有人吗？",
+        "pose": "peek",
+        "replies": [
+          "（捏着嗓子）我是纸箱。住店吗？",
+          "（也敲两下）外面有猫吗？"
+        ]
+      },
+      "B": {
+        "line": "左边没有，右边也没有……谁在学我走路？",
+        "pose": "listen",
+        "replies": [
+          "（学你的口气）谁在学我走路？",
+          "（轻轻拍一下你的左肩）"
+        ]
+      },
+      "AA": {
+        "line": "住！有靠窗的吗？我喜欢晒太阳。",
+        "pose": "bounce",
+        "replies": [
+          "（掀开箱盖）给你开个天窗！",
+          "住店还包找人。咱俩一起找？"
+        ]
+      },
+      "AB": {
+        "line": "喵！……哎呀，我怎么还答上了？",
+        "pose": "surprise",
+        "replies": [
+          "（从箱里伸出手）摸到一只猫耳朵！",
+          "那你学学人是怎么说话的？"
+        ]
+      },
+      "BA": {
+        "line": "有回声？那我试试。林悠怡是捉迷藏冠军！",
+        "pose": "bounce",
+        "replies": [
+          "（学回声）林悠怡是捉迷藏亚军！",
+          "（偏偏这句不学了）"
+        ]
+      },
+      "BB": {
+        "line": "拍左肩，想骗我往左看？我偏往右看！",
+        "pose": "aside",
+        "replies": [
+          "（老老实实站在你左边）",
+          "（站在右边，抢先喊）找到你啦！"
+        ]
+      },
+      "AAA": {
+        "line": "我就晒一小会儿……等下，我是来找你的呀！",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "行，咱俩分头找。你负责……找你自己？",
+        "pose": "ask"
+      },
+      "ABA": {
+        "line": "还有一只呢。要不……我把头偏过来一点？",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "数慢点，我还没钻进纸箱……糟了！像不像你？",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "回声还会改名次！第一名，出来领奖呀。",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "这句怎么没回声……好吧，林悠怡，重在参与。",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "还真在左边！我把自己给骗过去了。",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "找到……哎！还有抢答这一招？我学会了。",
+        "pose": "surprise"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "好，我什麼都沒聽到。叩叩，紙箱裡有人嗎？",
+        "pose": "peek",
+        "replies": [
+          "（捏著嗓子）我是紙箱。要住宿嗎？",
+          "（也敲兩下）外面有貓嗎？"
+        ]
+      },
+      "B": {
+        "line": "左邊沒有，右邊也沒有……誰在學我走路？",
+        "pose": "listen",
+        "replies": [
+          "（學她的語氣）誰在學我走路？",
+          "（輕輕拍一下她的左肩）"
+        ]
+      },
+      "AA": {
+        "line": "要！有靠窗的房間嗎？我喜歡曬太陽。",
+        "pose": "bounce",
+        "replies": [
+          "（掀開箱蓋）幫妳開個天窗！",
+          "住宿還附贈找人服務。一起找？"
+        ]
+      },
+      "AB": {
+        "line": "喵！……啊，我幹嘛回你啦！",
+        "pose": "surprise",
+        "replies": [
+          "（從箱子裡伸出手）摸到一隻貓耳朵！",
+          "那妳也會學人說話嗎？"
+        ]
+      },
+      "BA": {
+        "line": "有回音耶？那我試試看。林悠怡是捉迷藏冠軍！",
+        "pose": "bounce",
+        "replies": [
+          "（學回音）林悠怡是捉迷藏亞軍！",
+          "（偏偏這句不跟著說）"
+        ]
+      },
+      "BB": {
+        "line": "拍我左肩，想騙我往左看喔？我偏要往右看！",
+        "pose": "aside",
+        "replies": [
+          "（乖乖站在她左邊）",
+          "（在右邊搶先喊）找到妳了！"
+        ]
+      },
+      "AAA": {
+        "line": "我曬一下下就好……等等，我是來找你的耶！",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "好啊，分頭找。那你負責……找你自己？",
+        "pose": "ask"
+      },
+      "ABA": {
+        "line": "還有一隻喔。不然，我把頭轉過去一點？",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "數慢一點，我還沒鑽進紙箱……糟糕。像不像你？",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "回音還會改名次喔！那第一名，出來領獎囉。",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "怎麼這句就沒回音……好啦，林悠怡，參加獎。",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "還真的在左邊！我居然自己騙到自己了。",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "找到……欸！還可以搶先喊喔？學起來了！",
+        "pose": "surprise"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "Okay, I didn’t hear a thing. Knock, knock! Anybody in that box?",
+        "pose": "peek",
+        "replies": [
+          "(In a squeaky voice) I’m the box. Need a room for the night?",
+          "(I knock twice from inside.) Any cats out there?"
+        ]
+      },
+      "B": {
+        "line": "Nobody on the left, nobody on the right… Who’s copying my footsteps?",
+        "pose": "listen",
+        "replies": [
+          "(In your voice) Who’s copying my footsteps?",
+          "(I tap your left shoulder.)"
+        ]
+      },
+      "AA": {
+        "line": "Yes, please! Got one by a window? I like a good sunbeam.",
+        "pose": "bounce",
+        "replies": [
+          "(I lift the lid.) How about a skylight?",
+          "Free help finding lost guests, too. Wanna look together?"
+        ]
+      },
+      "AB": {
+        "line": "Meow! …Oh, why did I answer that?",
+        "pose": "surprise",
+        "replies": [
+          "(I reach out of the box.) Got a cat ear!",
+          "Can you do an impression of me, then?"
+        ]
+      },
+      "BA": {
+        "line": "An echo? Let’s try this. Lin Youyi wins the hide-and-seek championship!",
+        "pose": "bounce",
+        "replies": [
+          "(As the echo) Lin Youyi comes in second!",
+          "(I let that one go without an echo.)"
+        ]
+      },
+      "BB": {
+        "line": "Left shoulder. You want me to look left, huh? Well, I’m looking right!",
+        "pose": "aside",
+        "replies": [
+          "(I stand right there on your left.)",
+          "(From your right, I beat you to it.) Found you!"
+        ]
+      },
+      "AAA": {
+        "line": "Just a minute in the sun… Wait, I came here to find you!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Sure, let’s split up. You can go look for… yourself?",
+        "pose": "ask"
+      },
+      "ABA": {
+        "line": "There’s another one. Want me to tilt my head your way a little?",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Slower! I’m still climbing into the box… Oops. Did I sound like you?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Hey, that echo changed the results! First place, come out and claim your prize!",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "No echo for that one? Fine. Lin Youyi gets a ribbon for showing up.",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "You really were on the left! I tricked myself.",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "Found… Hey, you can win by saying it first? I’m stealing that trick.",
+        "pose": "surprise"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "うん、何も聞いてないよ。トントン。箱の中、どなたかいますかー？",
+        "pose": "peek",
+        "replies": [
+          "（裏声で）ダンボールです。お泊まりですか？",
+          "（トントンと返す）外に猫はいますかー？"
+        ]
+      },
+      "B": {
+        "line": "左にもいない、右にもいない……私の歩き方、まねしてるの誰？",
+        "pose": "listen",
+        "replies": [
+          "（声をまねて）私の歩き方、まねしてるの誰？",
+          "（左肩を軽くたたく）"
+        ]
+      },
+      "AA": {
+        "line": "泊まる！窓際の部屋、空いてますか？ひなたぼっこが好きなんです。",
+        "pose": "bounce",
+        "replies": [
+          "（箱のふたを開ける）天窓をどうぞ！",
+          "人探しも宿泊プランに入ってるよ。一緒に探す？"
+        ]
+      },
+      "AB": {
+        "line": "にゃー！……あれ、なんで私が返事しちゃうの？",
+        "pose": "surprise",
+        "replies": [
+          "（箱から手を伸ばす）猫耳、ひとつ見っけ！",
+          "じゃあ、人間のしゃべり方もまねできる？"
+        ]
+      },
+      "BA": {
+        "line": "やまびこ？じゃ、試しに……ユーイはかくれんぼで優勝しました！",
+        "pose": "bounce",
+        "replies": [
+          "（やまびこのまねで）ユーイはかくれんぼで準優勝しました！",
+          "（このひと言だけ、まねしない）"
+        ]
+      },
+      "BB": {
+        "line": "左肩をたたいて、左を向かせる気だね？こっちは右を向くもん！",
+        "pose": "aside",
+        "replies": [
+          "（素直に左に立っている）",
+          "（右に立って、先に叫ぶ）みーつけた！"
+        ]
+      },
+      "AAA": {
+        "line": "ちょっとだけ日なたでごろごろ……って、私、探しに来たんだった！",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "じゃ、手分けしよっか。そっちは……自分を探すの？",
+        "pose": "ask"
+      },
+      "ABA": {
+        "line": "もうひとつあるよ。ちょっとこっちに頭、傾けよっか？",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "ゆっくり数えて！ まだ箱に入ってる途中……あっ。どう？似てた？",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "順位まで変えちゃうやまびこだ！優勝した人、出てきて！表彰するよー。",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "今のは返ってこないんだ……うん、ユーイ、参加することに意義がある！",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "ほんとに左にいた！私、自分にだまされちゃった。",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "みーつけ……えっ、先に言っちゃうのあり？その手、覚えた！",
+        "pose": "surprise"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "그래, 난 아무것도 못 들었어. 똑똑, 상자 안에 누구 계세요?",
+        "pose": "peek",
+        "replies": [
+          "(목소리를 꾸며) 상자입니다. 묵고 가실래요?",
+          "(안에서 똑똑 두드린다) 밖에 고양이 있어요?"
+        ]
+      },
+      "B": {
+        "line": "왼쪽에도 없고 오른쪽에도 없고… 누가 내 걸음걸이를 따라 하지?",
+        "pose": "listen",
+        "replies": [
+          "(말투를 흉내 낸다) 누가 내 걸음걸이를 따라 하지?",
+          "(왼쪽 어깨를 살짝 톡 친다)"
+        ]
+      },
+      "AA": {
+        "line": "네! 창가 자리 있어요? 저 햇볕 쬐는 거 좋아해요.",
+        "pose": "bounce",
+        "replies": [
+          "(상자 뚜껑을 연다) 천장에 창도 내 줄게!",
+          "묵고 가면 사람도 찾아 줘. 같이 찾을까?"
+        ]
+      },
+      "AB": {
+        "line": "야옹! …앗, 내가 왜 대답을 해 버렸지?",
+        "pose": "surprise",
+        "replies": [
+          "(상자 밖으로 손을 뻗는다) 고양이 귀 잡았다!",
+          "그럼 사람 말투도 따라 할 수 있어?"
+        ]
+      },
+      "BA": {
+        "line": "메아리인가? 어디 보자. 임유이는 숨바꼭질 일등이다!",
+        "pose": "bounce",
+        "replies": [
+          "(메아리처럼) 임유이는 숨바꼭질 이등이다!",
+          "(이번만큼은 따라 하지 않는다)"
+        ]
+      },
+      "BB": {
+        "line": "왼쪽 어깨를 치면 왼쪽 볼 줄 알았지? 난 오른쪽 볼 거야!",
+        "pose": "aside",
+        "replies": [
+          "(얌전히 유이 왼쪽에 서 있는다)",
+          "(오른쪽에서 먼저 외친다) 찾았다!"
+        ]
+      },
+      "AAA": {
+        "line": "잠깐만 쬐고 갈게… 잠깐, 나 너 찾으러 왔잖아!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "좋아, 흩어져서 찾자. 넌 가서… 널 찾으면 되나?",
+        "pose": "ask"
+      },
+      "ABA": {
+        "line": "귀 하나 더 있는데. 내가… 고개 좀 기울여 줄까?",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "천천히 세 줘, 아직 상자에 다 못 들어갔… 앗! 너랑 똑같지?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "메아리가 등수도 바꾸네! 일등, 나와서 상 받아 가세요!",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "왜 이 말만 안 돌아오지… 그래, 임유이. 참가에 의의가 있지.",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "진짜 왼쪽에 있었네! 내가 나한테 속았어.",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "찾았… 어! 먼저 외쳐도 되는 거야? 나도 배워 둬야지.",
+        "pose": "surprise"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "Ладно, я ничего не слышала. Тук-тук! В коробке есть кто-нибудь?",
+        "pose": "peek",
+        "replies": [
+          "(Тоненько.) Говорит коробка. Вам номер на ночь?",
+          "(Стучу в ответ.) А снаружи есть кошки?"
+        ]
+      },
+      "B": {
+        "line": "Слева никого, справа тоже… А кто там за мной шаг в шаг ходит?",
+        "pose": "listen",
+        "replies": [
+          "(Её голосом.) А кто там за мной шаг в шаг ходит?",
+          "(Легонько хлопаю тебя по левому плечу.)"
+        ]
+      },
+      "AA": {
+        "line": "Да! А у окошка можно? Люблю греться на солнышке.",
+        "pose": "bounce",
+        "replies": [
+          "(Приоткрываю крышку.) А вот и окно в крыше!",
+          "В цену входит поиск пропавших. Поищем вместе?"
+        ]
+      },
+      "AB": {
+        "line": "Мяу! …Ой, зачем я ответила?",
+        "pose": "surprise",
+        "replies": [
+          "(Протягиваю руку из коробки.) О, кошачье ушко!",
+          "А кошки умеют подражать людям? Покажи!"
+        ]
+      },
+      "BA": {
+        "line": "Эхо? Сейчас проверим. Линь Юи — чемпионка по пряткам!",
+        "pose": "bounce",
+        "replies": [
+          "(Эхом.) Линь Юи на втором месте по пряткам!",
+          "(А вот это нарочно не повторяю.)"
+        ]
+      },
+      "BB": {
+        "line": "Думаешь, раз плечо левое, то и гляну я налево? А я направо!",
+        "pose": "aside",
+        "replies": [
+          "(Спокойно стою слева от тебя.)",
+          "(Опередив тебя, кричу справа.) Ага, вот ты где!"
+        ]
+      },
+      "AAA": {
+        "line": "Я только чуть-чуть погреюсь… Стоп, я же тебя искать пришла!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Давай, разделимся. Я буду искать тебя, а ты… себя?",
+        "pose": "ask"
+      },
+      "ABA": {
+        "line": "Там ещё одно есть. Хочешь, я немножко голову наклоню?",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Не так быстро! Я ещё в коробку лезу… Ой! Ну как, похоже на тебя?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Эхо ещё и места раздаёт! Ну-ка, кто там на первом? Выходи за призом!",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "А теперь эхо молчит… Ну ладно, Линь Юи. Главное — участие.",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "Ты и правда слева! Вот я сама себя и перехитрила.",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "Вот ты… Эй! Так можно было просто крикнуть первой? Запомню!",
+        "pose": "surprise"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "Está bien, no oí nada. Toc, toc. ¿Hay alguien en la caja?",
+        "pose": "peek",
+        "replies": [
+          "(Afino la voz.) Soy la caja. ¿Busca alojamiento?",
+          "(Toco dos veces desde dentro.) ¿Hay algún gato ahí fuera?"
+        ]
+      },
+      "B": {
+        "line": "A la izquierda no, a la derecha tampoco… ¿Quién anda imitando mis pasos?",
+        "pose": "listen",
+        "replies": [
+          "(Imito su voz.) ¿Quién anda imitando mis pasos?",
+          "(Le toco el hombro izquierdo.)"
+        ]
+      },
+      "AA": {
+        "line": "¡Sí! ¿Hay habitación con ventana? Me encanta tomar el sol.",
+        "pose": "bounce",
+        "replies": [
+          "(Levanto la tapa.) ¡Le abro un tragaluz!",
+          "Aquí también buscamos gente. ¿Me ayudas a buscar?"
+        ]
+      },
+      "AB": {
+        "line": "¡Miau!… Ay, ¿por qué te contesté?",
+        "pose": "surprise",
+        "replies": [
+          "(Saco la mano de la caja.) ¡Encontré una oreja de gato!",
+          "¿Y sabes imitar cómo habla una persona?"
+        ]
+      },
+      "BA": {
+        "line": "¿Hay eco? A ver… ¡Lin Youyi, campeona del escondite!",
+        "pose": "bounce",
+        "replies": [
+          "(Hago de eco.) ¡Lin Youyi, segundo lugar en el escondite!",
+          "(Justo esa frase no la repito.)"
+        ]
+      },
+      "BB": {
+        "line": "Me tocas el hombro izquierdo para que mire a la izquierda. ¡Pues miro a la derecha!",
+        "pose": "aside",
+        "replies": [
+          "(Me quedo tranquilamente a su izquierda.)",
+          "(Desde su derecha, me adelanto.) ¡Te encontré!"
+        ]
+      },
+      "AAA": {
+        "line": "Voy a tomar un poquito de sol… Un momento, ¡si vine a buscarte!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "¡Va! Nos repartimos el trabajo. A ti te toca… ¿buscarte?",
+        "pose": "ask"
+      },
+      "ABA": {
+        "line": "Todavía falta la otra. Si quieres… ladeo un poquito la cabeza.",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "¡Más despacio, que aún me estoy metiendo en la caja! Uy… ¿A que me salió igualito?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "¡Ese eco me bajó al segundo puesto! A ver, primer lugar, sal a recoger tu premio.",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "¿Y ahora por qué no hay eco? Bueno, Lin Youyi, lo importante es participar.",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "¡Sí estabas a la izquierda! Me engañé yo solita.",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "¡Te encon…! Oye, ¿se vale decirlo primero? Me apunto el truco.",
+        "pose": "surprise"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Tá, não ouvi nadinha. Toc, toc! Tem alguém nessa caixa?",
+        "pose": "peek",
+        "replies": [
+          "(Faço voz fina.) Aqui é a caixa. Quer um quarto?",
+          "(Bato duas vezes também.) Tem gato aí fora?"
+        ]
+      },
+      "B": {
+        "line": "Nada à esquerda, nada à direita… Quem tá imitando meu jeito de andar?",
+        "pose": "listen",
+        "replies": [
+          "(Imito sua voz.) Quem tá imitando meu jeito de andar?",
+          "(Dou um tapinha no seu ombro esquerdo.)"
+        ]
+      },
+      "AA": {
+        "line": "Quero! Tem um com janela? Eu adoro tomar sol.",
+        "pose": "bounce",
+        "replies": [
+          "(Levanto a tampa.) Que tal uma janela no teto?",
+          "A diária inclui ajuda pra achar quem se escondeu. Vamos lá?"
+        ]
+      },
+      "AB": {
+        "line": "Miau!… Ih, por que é que eu fui responder?",
+        "pose": "surprise",
+        "replies": [
+          "(Estico a mão pra fora.) Achei uma orelha de gato!",
+          "E você sabe imitar uma pessoa falando?"
+        ]
+      },
+      "BA": {
+        "line": "Tem eco aqui? Deixa eu testar. A Yui é campeã de esconde-esconde!",
+        "pose": "bounce",
+        "replies": [
+          "(Imito o eco.) A Yui é vice-campeã de esconde-esconde!",
+          "(Só dessa vez, fico em silêncio.)"
+        ]
+      },
+      "BB": {
+        "line": "No ombro esquerdo? Quer me fazer olhar pra esquerda? Pois eu vou olhar pra direita!",
+        "pose": "aside",
+        "replies": [
+          "(Fico bem ali à sua esquerda.)",
+          "(À sua direita, grito primeiro.) Te achei!"
+        ]
+      },
+      "AAA": {
+        "line": "Vou tomar só um pouquinho de sol… Peraí, eu vim foi te procurar!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Tá, eu procuro de um lado e você do outro. Mas você vai procurar… você?",
+        "pose": "ask"
+      },
+      "ABA": {
+        "line": "Tem mais uma. Quer que eu vire a cabeça um pouquinho?",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Conta devagar, ainda tô entrando na caixa… Ih! Ficou igualzinho a você?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Até o eco mexeu na classificação! Primeiro lugar, pode sair pra pegar o prêmio!",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "Cadê o eco agora?… Tá bom, Yui. O importante é participar.",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "Tava mesmo à esquerda! Caí na minha própria pegadinha.",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "Achei… Ei! Vale falar primeiro? Essa eu vou guardar!",
+        "pose": "surprise"
+      }
+    }
+  }
+}

@@ -362,6 +362,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         if (item === 'choice') {
             var choiceRects = Array.prototype.slice.call(element.querySelectorAll('.composer-galgame-option'))
                 .concat(Array.prototype.slice.call(element.querySelectorAll('.mini-game-invite')))
+                .concat(Array.prototype.slice.call(element.querySelectorAll('.icebreaker-reply-hint')))
                 .map(function (child) {
                     var style = window.getComputedStyle ? window.getComputedStyle(child) : null;
                     if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;

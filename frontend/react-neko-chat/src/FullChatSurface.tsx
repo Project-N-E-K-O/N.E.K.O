@@ -1,4 +1,6 @@
 import { openBrowserPairing } from './browser/BrowserPairing';
+import { usePractice, practicePanel } from './practice';
+import ExportHistoryPanel from './messages/ExportHistoryPanel';
 import { ClearChatScreenButton } from './messages/ChatScreenVisibility';
 /**
  * Full-window chat surface. Its history, composer and responsive layout remain
@@ -14,6 +16,9 @@ import {
   type CSSProperties,
 } from 'react';
 import MessageList from './full/MessageList';
+import MessageBubble from './full/MessageBubble';
+import { SeatReplyHint, seatReplyCopy } from './composer/SeatReplyHint';
+import { isStoryPrompt, storyActionIds, useAfterChat } from './composer/AfterChatIdeas';
 import MiniGameInvitePrompt, { MiniGameInviteResolutionRow, MiniGameInviteRow } from './messages/invitations/MiniGameInvitePrompt';
 import {
   useMiniGameInviteResolutionRecorder,
@@ -89,13 +94,27 @@ export type FullChatSurfaceProps = Omit<ChatWindowSchemaProps, FullChatSurfaceOm
 
 const defaultMessages: ChatMessage[] = [];
 
+// Use the same current portrait as an ordinary icebreaker reply. The desktop
+// host can still be restoring its model when the conversation opens.
+function openingAvatar() {
+  try {
+    return (window as Window & {
+      appChatAvatar?: { getCurrentAvatarDataUrl?(): string };
+    }).appChatAvatar?.getCurrentAvatarDataUrl?.() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 type ToolIconItem = AvatarToolItem;
 
 function getToolItemLabel(item: ToolIconItem): string {
   return getAvatarToolItemLabel(item);
 }
 
-export default function FullChatSurface({
+export default function FullChatSurface(ordinary: FullChatSurfaceProps) {
+  const practice = usePractice();
+  const {
   audioMessageControl,
   audioMessageActive = false,
   title = i18n('chat.title', 'N.E.K.O Chat'),
@@ -150,14 +169,15 @@ export default function FullChatSurface({
   rollbackDraft,
   _rollbackKey,
   _avatarToolDeactivationKey,
-}: FullChatSurfaceProps) {
+  }: FullChatSurfaceProps = practice ? practice.props : ordinary;
   const localAvatarToolCatalog = useLocalAvatarToolCatalog();
   const toolIconItems = localAvatarToolCatalog.registry.items;
 
   const [draft, setDraft] = useState('');
   const [catDraft, setCatDraft] = useState('');
-  const visibleDraft = catLocalTextOnly ? catDraft : draft;
-  const [toolMenuOpen, setToolMenuOpen] = useState(false);
+  const visibleDraft = practice ? practice.s.draft : catLocalTextOnly ? catDraft : draft;
+  const [ordinaryMenu, setToolMenuOpen] = useState(false);
+  const toolMenuOpen = practice ? practice.s.drawer && ['lollipop','paw','drop','tools'].includes(practice.action) : ordinaryMenu;
   const [avatarToolManagerOpen, setAvatarToolManagerOpen] = useState(false);
   const [avatarToolManagerAnchorRect, setAvatarToolManagerAnchorRect] = useState<AvatarToolManagerAnchorRect | null>(null);
   // Collapse the right-side tools into an overflow menu when the composer gets
@@ -169,6 +189,7 @@ export default function FullChatSurface({
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const [composerBottomBarNode, setComposerBottomBarNode] = useState<HTMLDivElement | null>(null);
   const appShellRef = useRef<HTMLElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const toolMenuRef = useRef<HTMLDivElement | null>(null);
   const composerToolsRightRef = useRef<HTMLDivElement | null>(null);
   const composerLayoutRef = useRef<ComposerLayout>('expanded');
@@ -188,7 +209,7 @@ export default function FullChatSurface({
   const avatarToolRuntime = useAvatarToolRuntime({
     composerHidden,
     composerDisabled,
-    interactionDisabled: guideChatButtonsLocked,
+    interactionDisabled: !!practice || guideChatButtonsLocked,
     deactivationKey: _avatarToolDeactivationKey,
     onInteraction: onAvatarInteraction,
     onStateChange: onAvatarToolStateChange,
@@ -197,8 +218,8 @@ export default function FullChatSurface({
     onDeactivate: () => setToolMenuOpen(false),
     registry: localAvatarToolCatalog.registry,
   });
-  const activeAvatarToolId = avatarToolRuntime.activeToolId;
-  const activeToolItem = avatarToolRuntime.activeTool;
+  const activeAvatarToolId = practice ? practice.tool : avatarToolRuntime.activeToolId;
+  const activeToolItem = practice ? toolIconItems.find(item => item.id === practice.tool) : avatarToolRuntime.activeTool;
   const effectiveToolVariant = avatarToolRuntime.effectiveVariant;
   const clearAvatarTool = avatarToolRuntime.clearTool;
   const selectAvatarTool = avatarToolRuntime.selectTool;
@@ -304,13 +325,24 @@ export default function FullChatSurface({
   const choiceInteractionsAllowed = !composerHidden && !catLocalTextOnly;
   const choicePromptHasOptions = choiceInteractionsAllowed
     && !!(choicePrompt && choicePrompt.options.length > 0);
+  const story = isStoryPrompt(choicePrompt) ? choicePrompt : null;
+  const seatReply = choicePromptHasOptions && !composerInteractionsDisabled && !guideChatButtonsLocked
+    && !theaterPresentation?.active ? seatReplyCopy(choicePrompt) : null;
   const activeInvitePrompt = choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? choicePrompt : null;
   const inviteResolutions = useMiniGameInviteResolutions();
   const recordInviteResolution = useMiniGameInviteResolutionRecorder(activeInvitePrompt ? activeInvitePrompt.sessionId || '' : null);
   const galgameOptionsVisible =
     choiceInteractionsAllowed && galgameModeEnabled && !choicePromptHasOptions
     && (galgameOptionsLoading || galgameOptions.length > 0);
-  const choiceLayerOpen = choicePromptHasOptions || galgameOptionsVisible;
+  const { afterIdeas, activeStory, storySlot, selectStory } = useAfterChat({
+    prompt: choicePrompt, onChoiceSelect, submitting: submittingRef,
+    input: composerInputRef, hasDraft: draft.length > 0, setDraft,
+    busy: !!practice || composerInteractionsDisabled || guideChatButtonsLocked || audioMessageActive ||
+      catLocalTextOnly || !!theaterPresentation?.active || galgameOptionsLoading ||
+      galgameOptions.length > 0 || !!visitBar || composerAttachments.length > 0 ||
+      toolMenuOpen || overflowMenuOpen || avatarToolManagerOpen,
+  });
+  const choiceLayerOpen = choicePromptHasOptions || galgameOptionsVisible || !!afterIdeas;
   const surfaceModeClassName = `chat-surface-mode-${chatSurfaceMode}`;
   const emojiButtonAriaLabel = i18n('chat.emojiButtonAriaLabel', 'Emoji');
   const toolIconsAriaLabel = i18n('chat.toolIconsAriaLabel', 'Tool icons');
@@ -503,14 +535,23 @@ export default function FullChatSurface({
     if (composerInteractionsDisabled) return;
     if (submittingRef.current) return;
     const text = visibleDraft.trim();
+    if (practice) return practice.submit(text, submitMethod);
     if (!text && (catLocalTextOnly || composerAttachments.length === 0)) return;
-    if (!catLocalTextOnly && !composerAttachments.length && openBrowserPairing(text)) {
+    if (!story?.story.ending && !catLocalTextOnly && !composerAttachments.length && openBrowserPairing(text)) {
       setDraft('');
       return;
     }
     submittingRef.current = true;
     try {
-      onComposerSubmit?.({ text, submitMethod });
+      if (story?.story.ending && !catLocalTextOnly && !theaterPresentation?.active) {
+        onComposerSubmit?.({ text, submitMethod, ...storyActionIds(story), storyEnding: true });
+        composerInputRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      onComposerSubmit?.({
+        text, submitMethod,
+        ...(activeStory ? storyActionIds(activeStory) : {}),
+      });
       if (catLocalTextOnly) {
         setCatDraft('');
       } else {
@@ -528,7 +569,7 @@ export default function FullChatSurface({
       aria-label={resolvedTranslateAriaLabel}
       aria-pressed={translateEnabled}
       data-neko-tooltip={translateButtonLabel}
-      disabled={composerInteractionsDisabled}
+      disabled={composerInteractionsDisabled || !!practice}
       onClick={() => onTranslateToggle?.()}
     >
       {/* 开着时钮写的是 is-active，样式库认不到：图标自己收成单色 */}
@@ -542,7 +583,7 @@ export default function FullChatSurface({
       type="button"
       aria-label={jukeboxButtonAriaLabel}
       data-neko-tooltip={jukeboxButtonLabel}
-      disabled={composerInteractionsDisabled}
+      disabled={composerInteractionsDisabled || !!practice}
       onClick={() => onJukeboxClick?.()}
     >
       <NekoIcon name="music" entry className="composer-tool-icon" />
@@ -563,6 +604,7 @@ export default function FullChatSurface({
     </button>
   );
 
+  const menuItems = practice ? toolIconItems.filter(item => practice.handles.includes(item.id)) : configuredToolIconItems;
   const emojiToolMenuNode = (
     <div className="composer-tool-menu" ref={toolMenuRef}>
       <button
@@ -574,6 +616,7 @@ export default function FullChatSurface({
         aria-expanded={toolMenuOpen}
         disabled={composerInteractionsDisabled}
         onClick={() => {
+          if (practice) return practice.tool ? practice.activate(practice.tool) : practice.toggle();
           if (activeToolItem) {
             clearAvatarTool();
             return;
@@ -605,6 +648,7 @@ export default function FullChatSurface({
           disabled={composerInteractionsDisabled}
           onClick={(event) => {
             event.stopPropagation();
+            if (practice?.tool) return practice.activate(practice.tool);
             clearAvatarTool();
           }}
         >
@@ -617,9 +661,9 @@ export default function FullChatSurface({
           className="composer-icon-popover"
           role="group"
           aria-label={toolIconsAriaLabel}
-          data-avatar-tool-button-count={configuredToolIconItems.length + 1}
+          data-avatar-tool-button-count={menuItems.length + (practice ? 0 : 1)}
         >
-          {configuredToolIconItems.map(item => {
+          {menuItems.map(item => {
             const itemLabel = getToolItemLabel(item);
             const menuVariant = activeAvatarToolId === item.id
               ? effectiveToolVariant
@@ -636,6 +680,7 @@ export default function FullChatSurface({
                 data-neko-tooltip={itemLabel}
                 disabled={composerInteractionsDisabled}
                 onClick={(event) => {
+                  if (practice) return practice.activate(item.id);
                   selectAvatarTool(item, event);
                   setToolMenuOpen(false);
                 }}
@@ -652,7 +697,7 @@ export default function FullChatSurface({
               </button>
             );
           })}
-          <button
+          {!practice ? <button
             className="composer-icon-button full-avatar-tool-settings-button"
             type="button"
             aria-label={i18n('chat.avatarToolEdit', 'Edit quick tools')}
@@ -672,7 +717,7 @@ export default function FullChatSurface({
             }}
           >
             <NekoIcon name="edit" className="full-avatar-tool-settings-icon" />
-          </button>
+          </button> : null}
         </div>
       ) : null}
     </div>
@@ -684,6 +729,7 @@ export default function FullChatSurface({
       data-choice-layer-open={choiceLayerOpen ? 'true' : 'false'}
       data-chat-surface-mode={chatSurfaceMode}
     >
+      {afterIdeas}
       {galgameOptionsVisible ? (
         <div
           className={`composer-galgame-slot${choiceLayerOpen && galgameOptionsVisible ? ' is-open' : ''}`}
@@ -704,6 +750,7 @@ export default function FullChatSurface({
                     disabled={composerInteractionsDisabled || galgameOptionsLoading}
                     tabIndex={choiceLayerOpen && galgameOptionsVisible ? 0 : -1}
                     onClick={() => {
+                      if (practice) return practice.activateChoice(option);
                       if (submittingRef.current) return;
                       submittingRef.current = true;
                       try {
@@ -734,12 +781,13 @@ export default function FullChatSurface({
           </div>
         </div>
       ) : null}
-      {choicePromptHasOptions && choicePrompt.source !== 'mini_game_invite' ? (
+      {choicePromptHasOptions && (!story || !!storySlot) && choicePrompt.source !== 'mini_game_invite' ? (
         <div
           className={`composer-galgame-slot composer-choice-slot${choiceLayerOpen ? ' is-open' : ''} is-${choicePrompt.source}`}
           data-neko-capture-mask="choices"
           aria-hidden={choiceLayerOpen ? 'false' : 'true'}
           data-choice-source={choicePrompt.source}
+          {...storySlot}
         >
           <div
             className="composer-galgame-options composer-choice-options"
@@ -753,8 +801,11 @@ export default function FullChatSurface({
                 key={`${index}-${option.choice}`}
                 type="button"
                 className="composer-galgame-option composer-choice-option"
+                data-yui15-reply={storySlot ? index : undefined}
+                onMouseDown={storySlot ? event => event.preventDefault() : undefined}
                 disabled={composerInteractionsDisabled}
                 onClick={() => {
+                  if (activeStory) return selectStory(option);
                   if (submittingRef.current) return;
                   submittingRef.current = true;
                   try {
@@ -769,6 +820,7 @@ export default function FullChatSurface({
                 </span>
               </button>
             ))}
+            {seatReply && <SeatReplyHint copy={seatReply} onWrite={() => composerInputRef.current?.focus()} />}
           </div>
         </div>
       ) : null}
@@ -784,8 +836,23 @@ export default function FullChatSurface({
     bucket.push(item);
     inviteResolutionsByAnchor.set(item.anchorMessageId, bucket);
   }
+  // These opening lines were delivered on stage, so startStory deliberately
+  // does not append them again. Use a transient ordinary bubble only until
+  // the first reply. Neither history nor the real-time speaker sees a replay.
+  const opening = activeStory?.story;
+  const stagedLine = opening?.node === 'root' && (opening.turn ?? 1) === 1 &&
+    !opening.ending && (opening.day === 13 || opening.day === 15) ? opening.line : '';
+  const latest = messages[messages.length - 1];
+  const showStagedLine = stagedLine && !(latest?.role === 'assistant' &&
+    latest.blocks.some(block => block.type === 'text' && block.text === stagedLine));
+  const stagedMessage: ChatMessage | null = showStagedLine && activeStory ? {
+    id: activeStory.sessionId + ':opening', role: 'assistant', author: assistantName || title,
+    time: '', avatarUrl: openingAvatar(), blocks: [{ type: 'text', text: stagedLine }],
+  } : null;
   const messageListNode = (
     <MessageList
+      key={practice ? 'practice' : 'ordinary'}
+      practice={!!practice}
       messages={messages}
       ariaLabel={messageListAriaLabel}
       failedStatusLabel={failedStatusLabel}
@@ -796,7 +863,7 @@ export default function FullChatSurface({
           <MiniGameInviteResolutionRow key={`invite-resolution-${item.sessionId}`} resolution={item} />
         ))
       ) : undefined}
-      footerKey={activeInvitePrompt ? activeInvitePrompt.sessionId || 'mini-game-invite' : undefined}
+      footerKey={activeInvitePrompt ? activeInvitePrompt.sessionId || 'mini-game-invite' : stagedMessage?.id}
       footer={activeInvitePrompt ? (
         <MiniGameInviteRow key={activeInvitePrompt.sessionId}>
           <MiniGameInvitePrompt prompt={activeInvitePrompt} presentation="card"
@@ -811,7 +878,7 @@ export default function FullChatSurface({
               }
             }} />
         </MiniGameInviteRow>
-      ) : null}
+      ) : stagedMessage ? <MessageBubble message={stagedMessage} /> : null}
     />
   );
 
@@ -819,6 +886,7 @@ export default function FullChatSurface({
     <main
       className={`app-shell ${surfaceModeClassName}`}
       ref={appShellRef}
+      data-yui15-step={practice?.s.step.stepId}
       data-chat-surface-mode={chatSurfaceMode}
       data-focus-active={focusActive ? 'true' : 'false'}
     >
@@ -837,7 +905,7 @@ export default function FullChatSurface({
       <div className="chat-focus-overlay" aria-hidden="true" />
       <AvatarToolVisuals model={avatarToolRuntime.visualModel} />
       <AvatarToolItemManager
-        open={!composerHidden && !catLocalTextOnly && avatarToolManagerOpen}
+        open={!practice && !composerHidden && !catLocalTextOnly && avatarToolManagerOpen}
         activeToolIds={activeAvatarToolIds}
         availableTools={localAvatarToolCatalog.items}
         runnableToolIds={localAvatarToolCatalog.registry.validIds}
@@ -875,9 +943,12 @@ export default function FullChatSurface({
 
         <section className="chat-body">
           <div className="chat-clear-screen-tools full-chat-clear-screen-tools">
-            {theaterPresentation?.active !== true ? <ClearChatScreenButton /> : null}
+            {!practice && theaterPresentation?.active !== true ? <ClearChatScreenButton /> : null}
           </div>
-          {messageListNode}
+          {practice?.s.controls ? (
+            <ExportHistoryPanel {...practicePanel(practice)} messages={messages}
+              choiceLayerAbove={false} failedStatusLabel={failedStatusLabel} />
+          ) : messageListNode}
         </section>
 
         {!composerHidden ? (
@@ -944,14 +1015,17 @@ export default function FullChatSurface({
           }}>
             <div className="composer-input-shell">
               <textarea
+                key={practice ? 'practice' : 'ordinary'}
+                ref={composerInputRef}
                 className="composer-input"
-                placeholder={inputPlaceholder}
-                aria-label={inputPlaceholder}
+                placeholder={seatReply?.placeholder ?? inputPlaceholder}
+                aria-label={seatReply?.placeholder ?? inputPlaceholder}
                 rows={1}
                 value={visibleDraft}
-                readOnly={composerInteractionsDisabled}
+                readOnly={composerInteractionsDisabled || !!practice && !practice.canType}
                 disabled={composerInteractionsDisabled}
                 onChange={(event) => {
+                  if (practice) return practice.setDraft(event.target.value);
                   if (catLocalTextOnly) {
                     setCatDraft(event.target.value);
                   } else {
@@ -977,7 +1051,7 @@ export default function FullChatSurface({
                     type="button"
                     aria-label={resolvedImportImageAriaLabel}
                     data-neko-tooltip={importImageButtonLabel}
-                    disabled={composerInteractionsDisabled}
+                    disabled={composerInteractionsDisabled || !!practice}
                     onClick={() => onComposerImportImage?.()}
                   >
                     <NekoIcon name="image-add" entry className="composer-tool-icon" />
@@ -988,7 +1062,7 @@ export default function FullChatSurface({
                     type="button"
                     aria-label={resolvedScreenshotAriaLabel}
                     data-neko-tooltip={screenshotButtonLabel}
-                    disabled={composerInteractionsDisabled}
+                    disabled={composerInteractionsDisabled || !!practice}
                     onClick={() => onComposerScreenshot?.()}
                   >
                     <NekoIcon name="screenshot" entry className="composer-tool-icon" />

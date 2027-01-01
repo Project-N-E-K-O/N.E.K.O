@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "还真是条鱼！它扛着钓竿，问这儿用什么钓猫。",
+        "pose": "surprise",
+        "replies": [
+          "（在线头画个毛线球）",
+          "（画个空纸箱，系在线上）"
+        ]
+      },
+      "B": {
+        "line": "一只猫爪伸进来了。爪心朝上……想借笔呀？",
+        "pose": "peek",
+        "replies": [
+          "（把笔搁进它爪心）",
+          "（拿笔尖挠一下它的肉垫）"
+        ]
+      },
+      "AA": {
+        "line": "这也能钓到猫？……快快快，帮我按住这只手！",
+        "pose": "bounce",
+        "replies": [
+          "（把你的两只手都握住）",
+          "（又画一团，给另一只手）"
+        ]
+      },
+      "AB": {
+        "line": "我就钻进去量个尺寸……哎！它收线了！",
+        "pose": "surprise",
+        "replies": [
+          "（给纸箱添一对翅膀）",
+          "（从箱口往下画一条滑梯）"
+        ]
+      },
+      "BA": {
+        "line": "它把咱俩画成了两条鱼。还一本正经地等我猜呢。",
+        "pose": "aside",
+        "replies": [
+          "猜猫，我给你撑腰。",
+          "（把纸倒过来）"
+        ]
+      },
+      "BB": {
+        "line": "它笑得一抖，笔尖在纸上蹦了四下。四个小墨点！",
+        "pose": "giggle",
+        "replies": [
+          "（在四个点下面添颗心）",
+          "（给每个点添一条细尾巴）"
+        ]
+      },
+      "AAA": {
+        "line": "怪了，鱼没钓着猫，你倒抓着一只。",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "左一拳，右一拳……它是来教我打拳的吧！",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "快让小鱼多放点线！我想当一会儿风筝！",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "哇，滑到底了！小鱼，能再钓我一回吗？",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "猫！……它给鱼添了六根胡子。嘿，它也站我这边。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "两条鱼尾巴挨在一起……这不就是我头顶上那一对嘛！",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "肉垫！我也按一下……咦，纸那头轻轻按回来了。",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "快护住小蝌蚪！它换了只爪子，从门缝里捞呢！",
+        "pose": "peek"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "還真的是魚！牠扛著釣竿來問，這裡要用什麼釣貓。",
+        "pose": "surprise",
+        "replies": [
+          "（在釣線末端畫一顆毛線球）",
+          "（畫個空紙箱，綁在釣線上）"
+        ]
+      },
+      "B": {
+        "line": "有隻貓爪伸進來了。手心朝上……想借筆喔？",
+        "pose": "peek",
+        "replies": [
+          "（把筆放到牠手心裡）",
+          "（拿筆尖搔一下牠的肉球）"
+        ]
+      },
+      "AA": {
+        "line": "這樣也釣得到貓？……快快快，幫我按住這隻手！",
+        "pose": "bounce",
+        "replies": [
+          "（把她兩隻手都握住）",
+          "（再畫一球，給另一隻手）"
+        ]
+      },
+      "AB": {
+        "line": "我只是進去量個尺寸……欸！牠收線了啦！",
+        "pose": "surprise",
+        "replies": [
+          "（幫紙箱加一對翅膀）",
+          "（從箱子開口往下畫一座溜滑梯）"
+        ]
+      },
+      "BA": {
+        "line": "牠把我們兩個畫成兩條魚，還很認真地等我猜耶。",
+        "pose": "aside",
+        "replies": [
+          "猜貓，我挺妳。",
+          "（把紙倒過來）"
+        ]
+      },
+      "BB": {
+        "line": "牠笑得抖了一下，筆尖在紙上跳了四下。四個小墨點！",
+        "pose": "giggle",
+        "replies": [
+          "（在四個點下面加一顆愛心）",
+          "（幫每個點加一條細細的尾巴）"
+        ]
+      },
+      "AAA": {
+        "line": "奇怪，魚沒釣到貓，你倒是抓到一隻了。",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "左一拳、右一拳……牠是來教我打拳的吧！",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "快叫小魚再放一點線！我想當一下風箏！",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "哇，溜到底了！小魚，可以再釣我一次嗎？",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "貓！……牠幫魚加了六根鬍鬚。嘿，牠也站我這邊。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "兩條魚的尾巴靠在一起……這不就是我頭上這一對嗎！",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "肉球！我也按一下……咦，紙那頭也輕輕按了我一下。",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "快保護小蝌蚪！牠換了隻爪子，從門縫伸進來撈了！",
+        "pose": "peek"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "It is a fish! It’s got a fishing rod. It wants to know what bait works on cats.",
+        "pose": "surprise",
+        "replies": [
+          "(I draw a ball of yarn at the end of the line.)",
+          "(I draw an empty cardboard box and tie it to the line.)"
+        ]
+      },
+      "B": {
+        "line": "A cat’s paw just slipped through. Palm up… Does it want to borrow the pen?",
+        "pose": "peek",
+        "replies": [
+          "(I lay the pen in its paw.)",
+          "(I tickle its paw pad with the tip of the pen.)"
+        ]
+      },
+      "AA": {
+        "line": "You think that’ll catch a cat? …Quick, quick, hold my hand down!",
+        "pose": "bounce",
+        "replies": [
+          "(I take both your hands in mine.)",
+          "(I draw a second ball of yarn for your other hand.)"
+        ]
+      },
+      "AB": {
+        "line": "I’m just gonna hop in and check the size… Hey! It’s reeling me in!",
+        "pose": "surprise",
+        "replies": [
+          "(I give the box a pair of wings.)",
+          "(I draw a slide down from the rim of the box.)"
+        ]
+      },
+      "BA": {
+        "line": "It drew us as two fish. Now it’s waiting for my guess, all serious.",
+        "pose": "aside",
+        "replies": [
+          "Say “cat.” I’ll back you up.",
+          "(I turn the paper upside down.)"
+        ]
+      },
+      "BB": {
+        "line": "It shook with laughter and the pen bounced four times. Four little dots of ink!",
+        "pose": "giggle",
+        "replies": [
+          "(I draw a heart under the four dots.)",
+          "(I give each dot a little tail.)"
+        ]
+      },
+      "AAA": {
+        "line": "Funny. The fish didn’t catch a cat, but you did.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Left jab, right jab… Is this fish trying to teach me how to box?",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "Tell the fish to let out more line! I wanna be a kite for a bit!",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Whee, all the way down! Hey, little fish, can you catch me again?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Cat! …It drew six whiskers on the fish. Hey, it’s on my side too!",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Those two fish tails, side by side… They’re just like the two ears on my head!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "A paw print! Let me press it… Oh. Something on the other side pressed back.",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "Quick, save the tadpoles! Its other paw’s reaching through the door to scoop them up!",
+        "pose": "peek"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "ほんとに魚だ！釣りざお担いで、ここじゃ何をエサにしたら猫が釣れますかって。",
+        "pose": "surprise",
+        "replies": [
+          "（糸の先に毛糸玉を描く）",
+          "（空のダンボール箱を描いて、糸に結ぶ）"
+        ]
+      },
+      "B": {
+        "line": "猫のおててが出てきた。肉球が上を向いてる……あ、ペン貸してほしいの？",
+        "pose": "peek",
+        "replies": [
+          "（肉球の上にペンをそっと置く）",
+          "（ペン先で肉球をこちょっとくすぐる）"
+        ]
+      },
+      "AA": {
+        "line": "そんなので猫が釣れるわけ……あ、早く早く、この手、押さえて！",
+        "pose": "bounce",
+        "replies": [
+          "（両手ともぎゅっと握る）",
+          "（反対の手にも毛糸玉をもうひとつ描く）"
+        ]
+      },
+      "AB": {
+        "line": "ちょっと入って大きさを確かめるだけ……わっ、糸、巻き始めた！",
+        "pose": "surprise",
+        "replies": [
+          "（箱に翼を描き足す）",
+          "（箱の口から下まで、滑り台を描く）"
+        ]
+      },
+      "BA": {
+        "line": "私たち、魚にされちゃった！二匹並べて、すました顔で「なーんだ？」だって。",
+        "pose": "aside",
+        "replies": [
+          "猫って答えちゃおう。味方するよ。",
+          "（紙を逆さまにする）"
+        ]
+      },
+      "BB": {
+        "line": "笑ってぷるっと震えたら、ペン先が紙の上で四回跳ねたよ。小さな点が四つ！",
+        "pose": "giggle",
+        "replies": [
+          "（四つの点の下にハートをひとつ描く）",
+          "（一個ずつ細いしっぽを描き足す）"
+        ]
+      },
+      "AAA": {
+        "line": "あれ？お魚は猫を釣れなかったのに、そっちは一匹つかまえてるね。",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "左パンチ、右パンチ……あのお魚、ボクシング教えに来たの？",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "お魚に、もっと糸を出してって頼んで！ちょっとだけ、凧になって空を飛びたい！",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "わあっ、下まで滑れた！ねえ、お魚さん、もう一回釣ってくれる？",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "猫！……あ、魚におひげを六本描き足してくれた。ふふっ、この子も私の味方だ。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "お魚のしっぽがふたつ並んで……あっ、私の頭の上にあるのとおんなじだ！",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "肉球だ！私もちょんって……あれ、紙の向こうからそっと押し返してきたよ。",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "おたまじゃくし、守って！ドアの隙間から、反対の手ですくおうとしてる！",
+        "pose": "peek"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "진짜 물고기다! 낚싯대를 메고 와선 고양이는 뭘로 낚냐고 묻네.",
+        "pose": "surprise",
+        "replies": [
+          "(낚싯줄 끝에 털실 뭉치를 그린다)",
+          "(빈 상자를 그려 낚싯줄에 매단다)"
+        ]
+      },
+      "B": {
+        "line": "고양이 앞발이 쏙 들어왔어. 발바닥이 위로… 펜 빌려 달라고?",
+        "pose": "peek",
+        "replies": [
+          "(앞발 위에 펜을 올려 준다)",
+          "(펜 끝으로 말랑한 발바닥을 간질인다)"
+        ]
+      },
+      "AA": {
+        "line": "이걸로 고양이가 낚이겠어? …빨리, 빨리 내 손 좀 잡아 줘!",
+        "pose": "bounce",
+        "replies": [
+          "(유이의 두 손을 다 잡는다)",
+          "(다른 손에도 털실 뭉치를 하나 더 그려 준다)"
+        ]
+      },
+      "AB": {
+        "line": "크기만 재 보려고 들어온 건데… 앗, 줄을 감는다!",
+        "pose": "surprise",
+        "replies": [
+          "(상자에 날개 한 쌍을 달아 준다)",
+          "(상자 입구에서 아래로 미끄럼틀을 그린다)"
+        ]
+      },
+      "BA": {
+        "line": "우릴 물고기 두 마리로 그려 놨어. 진지하게 나보고 맞혀 보래.",
+        "pose": "aside",
+        "replies": [
+          "고양이라고 해. 내가 네 편 들어 줄게.",
+          "(종이를 거꾸로 돌린다)"
+        ]
+      },
+      "BB": {
+        "line": "웃다가 발이 떨려서 펜 끝이 네 번 튀었어. 까만 점이 네 개야!",
+        "pose": "giggle",
+        "replies": [
+          "(점 네 개 밑에 하트를 그린다)",
+          "(점마다 가느다란 꼬리를 달아 준다)"
+        ]
+      },
+      "AAA": {
+        "line": "이상하네. 물고긴 고양이를 못 낚았는데 넌 한 마리 잡았어.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "왼손 한 방, 오른손 한 방… 쟤 나한테 권투 가르치러 왔나?",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "물고기한테 줄 좀 더 풀어 달라고 해 줘! 나도 연처럼 날아 볼래!",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "와, 끝까지 내려왔다! 물고기야, 나 한 번만 더 낚아 줄래?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "고양이! …물고기에 수염 여섯 개를 그려 줬어. 쟤도 내 편이네!",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "물고기 꼬리 두 개가 딱 붙으니까… 내 머리 위에 있는 거랑 똑같잖아!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "발바닥 젤리다! 나도 꾹… 어? 종이 너머에서 살짝 마주 눌러 줬어.",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "올챙이들 얼른 숨겨! 다른 발을 문틈에 넣고 건지려고 해!",
+        "pose": "peek"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "И правда рыбка! С удочкой на плече. Спрашивает, на что тут кошки клюют.",
+        "pose": "surprise",
+        "replies": [
+          "(Рисую на конце лески клубок пряжи.)",
+          "(Рисую пустую коробку и привязываю её к леске.)"
+        ]
+      },
+      "B": {
+        "line": "В дверцу просунулась кошачья лапа. Подушечками вверх… Хочет одолжить карандаш?",
+        "pose": "peek",
+        "replies": [
+          "(Кладу карандаш ей в лапу.)",
+          "(Щекочу подушечку кончиком карандаша.)"
+        ]
+      },
+      "AA": {
+        "line": "Да какая кошка на это клюнет? …Ой, скорей, держи меня за руку!",
+        "pose": "bounce",
+        "replies": [
+          "(Беру тебя за обе руки.)",
+          "(Рисую ещё клубок для второй руки.)"
+        ]
+      },
+      "AB": {
+        "line": "Я только гляну, помещаюсь ли я в коробку… Ой! Она сматывает леску!",
+        "pose": "surprise",
+        "replies": [
+          "(Дорисовываю коробке крылья.)",
+          "(Рисую горку от края коробки до земли.)"
+        ]
+      },
+      "BA": {
+        "line": "Она нас с тобой нарисовала. Две рыбки! И теперь всерьёз ждёт, что я угадаю.",
+        "pose": "aside",
+        "replies": [
+          "Говори «кошка». Я за тебя.",
+          "(Переворачиваю лист вверх ногами.)"
+        ]
+      },
+      "BB": {
+        "line": "Лапа задрожала от смеха, карандаш четыре раза подпрыгнул. Четыре точки!",
+        "pose": "giggle",
+        "replies": [
+          "(Рисую сердечко под точками.)",
+          "(Пририсовываю каждой точке тоненький хвостик.)"
+        ]
+      },
+      "AAA": {
+        "line": "Вот чудеса. У рыбки кошка не клюнула, а у тебя уже одна в руках.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Левой, правой… Она что, пришла учить меня боксу?",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "Скажи рыбке, пусть отпустит ещё лески! Хочу немножко побыть воздушным змеем!",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Ух, скатилась до самого низа! Рыбка, а можно ты меня ещё разок поймаешь?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Кошка! …Ой, она рыбке шесть усиков дорисовала. Она тоже за меня!",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Два рыбьих хвоста рядышком… Да это же вылитые мои ушки!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Подушечка! Дай нажму… Ой, с той стороны кто-то тихонько нажал в ответ.",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "Скорей, спасай головастиков! Она уже другой лапой их из-за двери вылавливает!",
+        "pose": "peek"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "¡Sí que es un pez! Trae una caña y pregunta qué cebo se usa por aquí para pescar gatos.",
+        "pose": "surprise",
+        "replies": [
+          "(Dibujo una bola de estambre en la punta del hilo.)",
+          "(Dibujo una caja de cartón vacía y la ato al hilo.)"
+        ]
+      },
+      "B": {
+        "line": "Se asoma una patita de gato. Con la palma hacia arriba… ¿Querrá que le preste la pluma?",
+        "pose": "peek",
+        "replies": [
+          "(Le dejo la pluma en la patita.)",
+          "(Le hago cosquillas en la almohadilla con la punta de la pluma.)"
+        ]
+      },
+      "AA": {
+        "line": "¿De veras se puede pescar un gato con eso?… ¡Rápido, rápido, sujétame esta mano!",
+        "pose": "bounce",
+        "replies": [
+          "(Le sujeto las dos manos.)",
+          "(Dibujo otra bola para la otra mano.)"
+        ]
+      },
+      "AB": {
+        "line": "Solo voy a meterme a ver de qué tamaño es la caja… ¡Ay, está recogiendo el hilo!",
+        "pose": "surprise",
+        "replies": [
+          "(Le dibujo un par de alas a la caja.)",
+          "(Dibujo un tobogán que baja desde el borde de la caja.)"
+        ]
+      },
+      "BA": {
+        "line": "Nos dibujó como dos peces. Y ahí está, muy en serio, esperando a que adivine.",
+        "pose": "aside",
+        "replies": [
+          "Di «gato». Estoy de tu lado.",
+          "(Le doy la vuelta al papel.)"
+        ]
+      },
+      "BB": {
+        "line": "Se sacudió de la risa y la pluma dio cuatro saltitos sobre el papel. ¡Cuatro puntitos de tinta!",
+        "pose": "giggle",
+        "replies": [
+          "(Dibujo un corazón debajo de los cuatro puntos.)",
+          "(Le dibujo una colita fina a cada punto.)"
+        ]
+      },
+      "AAA": {
+        "line": "Qué raro. El pez no pescó ningún gato, pero tú sí atrapaste una gatita.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Un golpe con la izquierda, otro con la derecha… ¿Seguro que no vino a enseñarme a boxear?",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "¡Dile al pececito que suelte más hilo! ¡Quiero ser una cometa un ratito!",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "¡Ya llegué abajo! Oye, pececito, ¿me pescas otra vez?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "¡Gato!… Le dibujó seis bigotes al pez. ¡Mira, él también está de mi parte!",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Las dos colas de pez, una al lado de la otra… ¡Si son mis orejitas!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "¡Una huellita! Voy a apretar aquí… Uy, del otro lado me devolvieron el toquecito.",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "¡Protege a los renacuajos! ¡Está tratando de pescarlos por la rendija con la otra pata!",
+        "pose": "peek"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "É um peixe mesmo! Tá com uma vara de pescar e quer saber que isca se usa pra pegar gato.",
+        "pose": "surprise",
+        "replies": [
+          "(Desenho um novelo na ponta da linha.)",
+          "(Desenho uma caixa vazia de papelão presa na linha.)"
+        ]
+      },
+      "B": {
+        "line": "Entrou uma patinha pela porta. Tá com a palma pra cima… Será que quer a caneta?",
+        "pose": "peek",
+        "replies": [
+          "(Coloco a caneta na patinha.)",
+          "(Faço cócegas na almofadinha com a ponta da caneta.)"
+        ]
+      },
+      "AA": {
+        "line": "Dá pra pescar gato com isso?… Depressa, me ajuda a segurar essa mão!",
+        "pose": "bounce",
+        "replies": [
+          "(Seguro suas duas mãos.)",
+          "(Desenho mais um novelo pra outra mão.)"
+        ]
+      },
+      "AB": {
+        "line": "Só vou entrar pra ver se eu caibo… Ei, ele tá puxando a linha!",
+        "pose": "surprise",
+        "replies": [
+          "(Desenho um par de asas na caixa.)",
+          "(Desenho um escorregador saindo da caixa.)"
+        ]
+      },
+      "BA": {
+        "line": "O gato desenhou a gente como dois peixes. E tá ali, todo sério, esperando eu adivinhar.",
+        "pose": "aside",
+        "replies": [
+          "Chuta “gato”. Eu te dou cobertura.",
+          "(Viro o papel de cabeça pra baixo.)"
+        ]
+      },
+      "BB": {
+        "line": "Fez tanta cócega que a caneta pulou quatro vezes no papel. Olha os quatro pontinhos!",
+        "pose": "giggle",
+        "replies": [
+          "(Desenho um coração embaixo dos quatro pontos.)",
+          "(Faço um rabinho fino em cada ponto.)"
+        ]
+      },
+      "AAA": {
+        "line": "Que engraçado. O peixe não pegou nenhum gato, mas você pegou uma gatinha.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Um soco com a esquerda, outro com a direita… Esse peixe veio me ensinar boxe?",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "Pede pro peixinho soltar mais linha! Quero brincar de ser pipa um pouquinho!",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Uau, cheguei lá embaixo! Peixinho, me pesca de novo?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Gato!… Olha, ele desenhou seis bigodes no peixe. Tá do meu lado também!",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "As duas caudas dos peixes, uma do lado da outra… Parecem as minhas orelhas!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Uma patinha! Vou apertar também… Ué, do outro lado do papel apertaram de volta.",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "Protege os girinos! Ele enfiou a outra pata pela fresta pra pescar!",
+        "pose": "peek"
+      }
+    }
+  }
+}

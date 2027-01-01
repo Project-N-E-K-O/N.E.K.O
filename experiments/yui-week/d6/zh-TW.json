@@ -1,0 +1,12 @@
+{
+  "water": "喝水提醒",
+  "waterDescription": "在你選的時間提醒你喝水",
+  "helper": "生活小幫手",
+  "helperDescription": "天氣預報、出遊建議和附近的地點",
+  "task": "練習 · 寫三十句喝水提醒",
+  "line": "第 1 句　親愛的水杯，請把水交給……",
+  "powerFrame": "喵能力 · 離線練習",
+  "powerError": "喵能力尚未就緒",
+  "hudFrame": "喵能力任務浮窗 · 練習",
+  "hudError": "無法載入任務浮窗"
+}

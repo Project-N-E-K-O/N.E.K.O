@@ -85,6 +85,16 @@
   -webkit-app-region: no-drag;
 }
 
+/* The full surface uses the same local export preview inside its message area. */
+.app-shell[data-yui15-step][data-chat-surface-mode="full"] .chat-body > .compact-export-history-anchor {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  transform: none;
+  --compact-export-history-region-height: min(43vh, 340px);
+  --compact-export-preview-max-height: min(51vh, 420px);
+}
+
 .compact-export-history-anchor.controls-collapsed {
   --compact-export-controls-collapse-delta: var(--compact-export-controls-expanded-block-size);
 }

@@ -104,7 +104,11 @@ export function useCompactSpeechPresentation({
     const timer = window.setTimeout(() => setCompactSpeechLingering(false), COMPACT_SPEECH_TICKER_LINGER_MS);
     return () => window.clearTimeout(timer);
   }, [compactSpeechLingering]);
-  const compactSpeechLive = compactSpeechSpeaking || compactSpeechLingering;
+  // A draft can replace a line in the same render that moves it into history.
+  // Only linger while there is still a line to show above the composer.
+  const compactSpeechHasContent = compactSpeechDots ||
+    !!(compactSpeechHidesOldTurn ? compactEmptyStateText : reveal.compactPreviewDisplayText).trim();
+  const compactSpeechLive = compactSpeechSpeaking || (compactSpeechLingering && compactSpeechHasContent);
   const compactSpeechShowsEmptyState = !compactSpeechDots && (compactSpeechHidesOldTurn
     ? !!compactEmptyStateText
     : (!!compactPreviewText
@@ -166,7 +170,7 @@ export function useCompactSpeechPresentation({
   }, [compactSpeechRef]);
 
   // 量她的话：一行放不放得下（放不下才能展开看全文）、折行有几行、句尾要往左挪多少
-  useLayoutEffect(() => {
+  const measureSpeech = () => {
     const node = compactSpeechRef.current;
     if (!isCompactSurface || !node) return;
     const line = node.querySelector<HTMLElement>('.compact-chat-capsule-text');
@@ -200,7 +204,8 @@ export function useCompactSpeechPresentation({
       view.style.setProperty('--compact-speech-fade-l', '0px');
       view.style.setProperty('--compact-speech-fade-r', '0px');
     }
-  });
+  };
+  useLayoutEffect(measureSpeech);
 
   const compactSpeechExpandedRef = useRef(false);
   const compactSpeechExpandableRef = useRef(false);
@@ -372,7 +377,7 @@ export function useCompactSpeechPresentation({
 
   // 她的话：和你的话共用中间那一行。同一个元素在条里、上沿外面的小字之间连续地移动、缩小；
   // 放不下时鼠标停一会儿往上长成全文。它不接点击（点这一行是下面那颗透明的「点进去打字」），只有展开着、或者是上沿的小字时接鼠标。
-  const compactSpeechTickerInteractive = compactSpeechPosition === 'ticker' && compactSpeechOverflowing;
+  const compactSpeechTickerInteractive = compactSpeechHasContent && compactSpeechPosition === 'ticker' && compactSpeechOverflowing;
   // 她那一行变成能点 / 展开（带上几何标记），或者不再能点：宿主上报的可点范围要加上或去掉它
   useEffect(() => {
     if (!isCompactSurface) return undefined;
@@ -383,6 +388,8 @@ export function useCompactSpeechPresentation({
   }, [compactSpeechExpanded, compactSpeechTickerInteractive, isCompactSurface]);
 
   return {
+    measureSpeech,
+    compactSpeechHasContent,
     compactSpeechExpanded,
     compactSpeechPosition,
     compactSpeechPositionRef,

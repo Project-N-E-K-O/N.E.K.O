@@ -1,0 +1,64 @@
+{
+  "title": "Who took the photo?",
+  "intro": "Imagine signing the back of a photo. Try the sample name Xiaoman or leave a space. You don’t need a photo.",
+  "outro": "All characters share My Profile. To change what they call you, find Nickname in Settings → Character → Character Cards.",
+  "steps": {
+    "choice": [
+      "What goes next to my name?",
+      "This only signs the sample card. Your profile stays as it is."
+    ],
+    "visit": [
+      "See where to set a nickname?",
+      "This opens your actual profile. Just look around. Edits may save automatically when you leave a field."
+    ],
+    "quick": [
+      "Open settings beside the character",
+      "Settings"
+    ],
+    "settings": [
+      "Settings",
+      "Character → Character card"
+    ],
+    "character": [
+      "Character",
+      "Character card"
+    ],
+    "card": [
+      "Character card",
+      "Your profile is here too."
+    ],
+    "profile": [
+      "Expand My Profile",
+      "You don’t need to enter anything."
+    ],
+    "nickname": [
+      "Find Nickname",
+      "Just note where it is."
+    ],
+    "missing": [
+      "No nickname field?",
+      "You can add one later with Add Setting in My Profile."
+    ],
+    "back": [
+      "Close Character Cards",
+      "Use the window’s close button to return."
+    ],
+    "route": [
+      "Another time is fine",
+      "You’ll find My Profile under Settings → Character → Character Cards."
+    ],
+    "closeSettings": [
+      "Close Settings",
+      "You can come back and change this any time."
+    ]
+  },
+  "labels": {
+    "one": "Put Xiaoman.",
+    "two": "Leave it blank. I’ll think of a good one.",
+    "open": "Show me",
+    "later": "Maybe later",
+    "card": "Practice signature",
+    "actor": "Lin Youyi",
+    "sample": "Xiaoman"
+  }
+}

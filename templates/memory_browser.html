@@ -1,15 +1,18 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+{% set yui_practice = request is defined and request.query_params.get("yui15_practice") == "1" %}
+<html lang="zh-CN"{% if yui_practice %} data-yui15-practice{% endif %}>
 
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="memory.title">记忆浏览 - Project N.E.K.O.</title>
+    {% if not yui_practice %}
     <!-- i18next 加载器（统一处理 CDN 加载和初始化） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/tutorial/click-guide/click-guide.css?v={{ static_asset_version }}">
+    {% endif %}
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
@@ -24,11 +27,16 @@
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version }}">
+    {% if yui_practice %}
+    <link rel="stylesheet" href="/static/tutorial/yui15/lessons/07.css?v={{ static_asset_version }}">
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
+    {% else %}
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
+    {% endif %}
 </head>
 <body class="nk nk-standalone-page memory-browser-page">
     <script>
@@ -165,10 +173,10 @@
                             <li>
                                 <div class="memory-guide-week">
                                     <button type="button" id="memory-guide-week-toggle" class="memory-guide-fold" aria-expanded="false" aria-controls="memory-guide-days">
-                                        <span class="memory-panel-name" data-i18n="memory.guideSevenDay">主页的七天教程</span>
+                                        <span class="memory-panel-name" data-i18n="memory.guideSevenDay">主页的十五天教程</span>
                                         <svg class="nk-icon memory-panel-caret" data-nk-icon="chev-down" aria-hidden="true"></svg>
                                     </button>
-                                    <button type="button" class="memory-guide-replay" data-tutorial-reset="home-all" data-i18n-aria="memory.guideReplaySevenDay" aria-label="从第 1 天重看七天教程">
+                                    <button type="button" class="memory-guide-replay" data-tutorial-reset="home-all" data-i18n-aria="memory.guideReplaySevenDay" aria-label="从第 1 天重看十五天教程">
                                         <span class="memory-guide-word" data-i18n="memory.guideReplay">重看</span><svg class="nk-icon memory-guide-icon" data-nk-icon="refresh" aria-hidden="true"></svg>
                                     </button>
                                 </div>
@@ -183,6 +191,14 @@
                                         <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="5" aria-label="第 5 天"><span>5</span></button>
                                         <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="6" aria-label="第 6 天"><span>6</span></button>
                                         <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="7" aria-label="第 7 天"><span>7</span></button>
+                                        <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="8" aria-label="第 8 天"><span>8</span></button>
+                                        <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="9" aria-label="第 9 天"><span>9</span></button>
+                                        <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="10" aria-label="第 10 天"><span>10</span></button>
+                                        <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="11" aria-label="第 11 天"><span>11</span></button>
+                                        <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="12" aria-label="第 12 天"><span>12</span></button>
+                                        <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="13" aria-label="第 13 天"><span>13</span></button>
+                                        <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="14" aria-label="第 14 天"><span>14</span></button>
+                                        <button type="button" class="nk-btn nk-btn--secondary" data-tutorial-reset="home-day" data-tutorial-day="15" aria-label="第 15 天"><span>15</span></button>
                                         <span class="memory-panel-note" data-tutorial-day-after aria-hidden="true">天</span>
                                     </div>
                                 </div>
@@ -670,6 +686,9 @@
         <div id="memory-lineage-drawer-body" class="memory-lineage-drawer-body"></div>
         <div id="memory-lineage-toast-slot"></div>
     </aside>
+    {% if yui_practice %}
+    <script src="/static/tutorial/yui15/recent-practice.js?v={{ static_asset_version }}"></script>
+    {% else %}
     <script src="/static/dist/app-shell/neko-storage-location.iife.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-storage-location" data-storage-location-auto-start="false"></script>
     <script src="/static/js/memory_browser/row-transitions.js?v={{ static_asset_version }}"></script>
@@ -677,7 +696,9 @@
     <script src="/static/js/memory_browser/toggle-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser/tutorial-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser/import-form.js?v={{ static_asset_version }}"></script>
+    {% endif %}
     <script src="/static/js/memory_browser.js?v={{ static_asset_version }}"></script>
+    {% if not yui_practice %}
     <script src="/static/js/memory_habitual_phrases.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-stickers.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser_star_map.js?v={{ static_asset_version }}"></script>
@@ -733,6 +754,8 @@
     <script src="/static/tutorial/core/round-prelude-controller.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/lifecycle-state-store.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/seven-day-state.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/yui15/schedule.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/yui15/relay.js?v={{ static_asset_version }}"></script>
     <!-- 通用教程管理器 -->
     <script src="/static/libs/driver.min.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/universal-manager.js?v={{ static_asset_version }}"></script>
@@ -754,6 +777,7 @@
             }
         });
     </script>
+    {% endif %}
 </body>
 
 </html>

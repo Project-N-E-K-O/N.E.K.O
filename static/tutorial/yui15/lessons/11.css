@@ -1,0 +1,44 @@
+.yui15-d11-candy {
+    position: fixed;
+    left: 24%;
+    top: 41%;
+    width: clamp(92px, 11vw, 156px);
+    aspect-ratio: 2;
+    pointer-events: none;
+    transform: rotate(-16deg);
+    filter: drop-shadow(0 7px 8px #ab365543);
+}
+/* Keep the wrapped candy next to the face and above the toolbar. */
+#yui15-guide[data-frame] .yui15-d11-candy {
+    left: 33%;
+    top: 36%;
+    width: clamp(84px, min(10vw, 15vh), 156px);
+    translate: -50% -50%;
+}
+#yui15-guide[data-frame="right"] .yui15-d11-candy { left: 67%; }
+.yui15-d11-candy::before,
+.yui15-d11-candy::after {
+    content: "";
+    position: absolute;
+}
+.yui15-d11-candy::before {
+    inset: 10% 0;
+    clip-path: polygon(0 0, 31% 34%, 69% 34%, 100% 0, 97% 25%, 100% 50%, 97% 75%, 100% 100%, 69% 66%, 31% 66%, 0 100%, 3% 75%, 0 50%, 3% 25%);
+    background: linear-gradient(180deg, #fff3de, #ff92a3 31%, #fff6df 48%, #fb7099 72%, #fff4d5);
+}
+.yui15-d11-candy::after {
+    inset: 0 23%;
+    border: 3px solid #fff9ed;
+    border-radius: 47%;
+    background:
+        radial-gradient(ellipse at 32% 14%, #fff9 3%, transparent 22%),
+        radial-gradient(ellipse at 47% 35%, #387c57 4%, transparent 5%),
+        radial-gradient(ellipse at 54% 37%, #4ea376 6%, transparent 7%),
+        radial-gradient(circle at 43% 50%, #fff3a5 2%, transparent 3%),
+        radial-gradient(circle at 56% 50%, #fff3a5 2%, transparent 3%),
+        radial-gradient(circle at 50% 61%, #fff3a5 2%, transparent 3%),
+        radial-gradient(ellipse at 50% 53%, #e83f60 21%, transparent 22%),
+        radial-gradient(circle, #fff5e3 49%, transparent 50%),
+        repeating-linear-gradient(115deg, #ff728f 0 10%, #ffd5c9 10% 19%);
+    box-shadow: inset 0 -5px 7px #ae34514a;
+}

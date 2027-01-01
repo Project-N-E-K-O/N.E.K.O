@@ -1,0 +1,20 @@
+#desk.edit #tools {top:12px;right:36px;transform:scale(1)}
+#desk.edit #help {top:35px;left:35px;transform:scale(1.2)}
+#desk #caption {bottom:26px;max-width:1400px;font-size:30px}
+#desk #help #action{font-size:18px}
+#desk #finish{top:155px;left:88px;width:473px}
+#desk #finish .nk-popup__body p { line-height:1.75; font-size:16px; color:#335977 }
+#desk #finish footer{padding-top:15px}
+#desk #finish .nk-popup__head{padding-bottom:15px}
+#desk #help .nk-popup__foot{justify-content:space-between}
+#desk #help .nk-popup__body p:empty{display:none}
+#desk #cover{top:180px;width:440px}
+#desk #cover #note{margin-top:18px}
+#desk #cover #introTitle{letter-spacing:.05em}
+#desk #caption .char{color:#e3f6ff}
+#desk #tools button {border:none;}
+#desk #cur {z-index:2147483647}
+#desk #cur[hidden] { display:none }
+#desk #widgets iframe {transition:none}
+#desk #tip{font-size:23px}
+#desk #stage{outline:none}

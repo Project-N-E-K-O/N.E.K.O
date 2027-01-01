@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "到喵！……咳，这一轮，你也换个叫法喊我呀。",
+        "pose": "bounce",
+        "replies": [
+          "两只耳朵先到的那位？",
+          "答到多送一声喵的那位！"
+        ]
+      },
+      "B": {
+        "line": "好呀，照旧。那我闭上眼，听你答到，看能不能认出你。",
+        "pose": "listen",
+        "replies": [
+          "咔嚓！到！",
+          "（捏着鼻子偷笑）喵，快递到了！"
+        ]
+      },
+      "AA": {
+        "line": "左耳到，右耳到！咦，怎么还少了一个？",
+        "pose": "peek",
+        "replies": [
+          "（捏着鼻子）尾巴也到啦！",
+          "少了你呀。悠怡？"
+        ]
+      },
+      "AB": {
+        "line": "到！这回一个字都没多。按快门的那位？",
+        "pose": "nod",
+        "replies": [
+          "（举手）喵！",
+          "（也抿紧嘴，只举了手）"
+        ]
+      },
+      "BA": {
+        "line": "是你！一听见咔嚓，我都比好耶了。",
+        "pose": "bounce",
+        "replies": [
+          "（假装举起相机）别动，再来一张。",
+          "（举起半块饼干）刚才是我咬的。"
+        ]
+      },
+      "BB": {
+        "line": "是你。鼻子倒是捏住了，笑声没捏住。送什么呀？",
+        "pose": "giggle",
+        "replies": [
+          "（摊开手）一声小小的「到」。",
+          "你落在我这儿的那声「喵」。"
+        ]
+      },
+      "AAA": {
+        "line": "尾巴就在我手里呢。你捏着鼻子我也听得出来！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "……到。你光叫悠怡，我还以为你要说悄悄话呢。",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "怪不得我忍住了。原来那声喵跑到你那儿去啦！",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "你也在憋呀？好吧，我先认输……到喵！",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "先别按，我给你腾个位置。这张咱俩一起拍？",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "所以我刚才……对着半块饼干比了个耶？",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "收到了。那我也小声一点……嗯，我在。",
+        "pose": "listen"
+      },
+      "BBB": {
+        "line": "喵。嗯，是我的。……能不能麻烦你再送一趟？",
+        "pose": "shy"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "有喵！……咳，這次你也換個叫法點我嘛。",
+        "pose": "bounce",
+        "replies": [
+          "兩隻耳朵先到的那位？",
+          "喊「有」還多送一聲「喵」的那位！"
+        ]
+      },
+      "B": {
+        "line": "好，跟平常一樣。你喊一聲「有」，看我閉著眼睛認不認得出來。",
+        "pose": "listen",
+        "replies": [
+          "喀嚓！有！",
+          "（捏住鼻子偷笑）喵，宅配到囉！"
+        ]
+      },
+      "AA": {
+        "line": "左耳有！右耳有！咦，怎麼還少了一個？",
+        "pose": "peek",
+        "replies": [
+          "（捏住鼻子）尾巴也有！",
+          "少了妳啊。悠怡？"
+        ]
+      },
+      "AB": {
+        "line": "有！這次一個字都沒多講喔。按快門的那位？",
+        "pose": "nod",
+        "replies": [
+          "（舉手）喵！",
+          "（也抿緊嘴巴，只舉手）"
+        ]
+      },
+      "BA": {
+        "line": "是你！一聽到喀嚓，我連「耶」都比好了。",
+        "pose": "bounce",
+        "replies": [
+          "（假裝舉起相機）別動，再來一張。",
+          "（舉起半塊餅乾）剛剛是我咬的。"
+        ]
+      },
+      "BB": {
+        "line": "是你啦。鼻子是捏住了，笑聲沒藏好喔。送什麼來啦？",
+        "pose": "giggle",
+        "replies": [
+          "（攤開手）小小一聲「有」。",
+          "妳掉在我這裡的那聲「喵」。"
+        ]
+      },
+      "AAA": {
+        "line": "尾巴就在我手上耶。你捏著鼻子我也聽得出來啦！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "……有。你只叫我悠怡，我還以為你要說悄悄話呢。",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "難怪我忍得住。原來那聲喵跑到你那裡去了！",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "你也在忍喔？好啦，我先認輸……有喵！",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "先別按，我挪個位子給你。這張一起拍好不好？",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "所以我剛剛……對著半塊餅乾比了個「耶」？",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "收到了。那我也小聲一點……嗯，我在。",
+        "pose": "listen"
+      },
+      "BBB": {
+        "line": "喵。嗯，是我的。……可以麻煩你再送一趟嗎？",
+        "pose": "shy"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "Here, meow! …Ahem. Your turn. Call me something different this time.",
+        "pose": "bounce",
+        "replies": [
+          "The one whose ears got here first?",
+          "The one who throws in a free meow with every “here”!"
+        ]
+      },
+      "B": {
+        "line": "Okay, same as always. I’ll close my eyes. Let’s see if I can tell it’s you.",
+        "pose": "listen",
+        "replies": [
+          "Click! Here!",
+          "(I pinch my nose and stifle a giggle.) Meow! Special delivery!"
+        ]
+      },
+      "AA": {
+        "line": "Left ear, here! Right ear, here! Hang on, aren’t we missing someone?",
+        "pose": "peek",
+        "replies": [
+          "(I pinch my nose.) Tail’s here, too!",
+          "You. Youyi?"
+        ]
+      },
+      "AB": {
+        "line": "Here! See? Not one extra word. The one who pressed the shutter?",
+        "pose": "nod",
+        "replies": [
+          "(I raise my hand.) Meow!",
+          "(I press my lips together too and just raise my hand.)"
+        ]
+      },
+      "BA": {
+        "line": "It’s you! As soon as I heard that click, I made a peace sign.",
+        "pose": "bounce",
+        "replies": [
+          "(I hold up an imaginary camera.) Freeze! One more.",
+          "(I hold up half a cookie.) That was me taking a bite."
+        ]
+      },
+      "BB": {
+        "line": "It’s you. You pinched your nose, but that giggle got out. What’s the delivery?",
+        "pose": "giggle",
+        "replies": [
+          "(I open my hand.) One tiny “here.”",
+          "That “meow” you left with me."
+        ]
+      },
+      "AAA": {
+        "line": "I’m holding my tail right here. And I can tell it’s you even with your nose pinched!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "…Here. When you just said “Youyi,” I thought you were about to tell me a secret.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "No wonder I managed to hold it in. My meow went over to you!",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "You’re holding it in too? Okay, I give up first… Here, meow!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Hang on, I’ll scoot over. Wanna be in this one with me?",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "So I just flashed a peace sign at… half a cookie?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Got it. I’ll keep my voice down too… Yeah, I’m here.",
+        "pose": "listen"
+      },
+      "BBB": {
+        "line": "Meow. Yep, that’s mine. …Could you make one more delivery for me?",
+        "pose": "shy"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "はいにゃ！……こほん。今度は違う呼び方で呼んでみて？",
+        "pose": "bounce",
+        "replies": [
+          "両耳がいちばん乗りの人〜？",
+          "お返事に「にゃ」がついてくる人〜！"
+        ]
+      },
+      "B": {
+        "line": "うん、いつもどおりね。じゃ、目つぶっても返事だけでわかるか、試してみるね。",
+        "pose": "listen",
+        "replies": [
+          "カシャッ！はーい！",
+          "（鼻をつまんで笑いをこらえる）にゃ、お届け物でーす！"
+        ]
+      },
+      "AA": {
+        "line": "左耳、はい！右耳、はい！……あれ、ひとり足りないよ？",
+        "pose": "peek",
+        "replies": [
+          "（鼻をつまんで）しっぽもいまーす！",
+          "ユーイがまだだよ。ユーイ？"
+        ]
+      },
+      "AB": {
+        "line": "はい！今度は余計なこと、ひとつも言ってないよ。シャッターを押した人〜？",
+        "pose": "nod",
+        "replies": [
+          "（手を挙げる）にゃ！",
+          "（同じように口をぎゅっと結んで、手だけ挙げる）"
+        ]
+      },
+      "BA": {
+        "line": "わかった！カシャッて聞こえた瞬間、もうピースしちゃった。",
+        "pose": "bounce",
+        "replies": [
+          "（カメラを構えるふり）そのまま、もう一枚！",
+          "（半分になったビスケットを見せる）今の、これをかじった音だよ。"
+        ]
+      },
+      "BB": {
+        "line": "わかったよ。鼻はつまめても、笑い声が漏れてるもん。で、何のお届け？",
+        "pose": "giggle",
+        "replies": [
+          "（手を開いて）小さな「はーい」をひとつ。",
+          "こっちに置き忘れた「にゃ」をお届けです。"
+        ]
+      },
+      "AAA": {
+        "line": "しっぽなら今、私が持ってるよ。鼻をつまんだって、声でわかるもん！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "……はい。ユーイって、名前だけ呼ぶから、内緒話かと思っちゃった。",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "どうりで我慢できたわけだ。私の「にゃ」、そっちに行ってたんだね！",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "そっちも我慢してるの？じゃ、私が先に降参……はいにゃ！",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "ちょっと待って、今、隣空けるね。今度は一緒に写らない？",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "じゃあ私、半分になったビスケットに向かってピースしたの？",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "確かに受け取りました。じゃ、私も小さい声で……うん、ここにいるよ。",
+        "pose": "listen"
+      },
+      "BBB": {
+        "line": "にゃ。うん、私のだ。……あの、もう一回届けに来てくれる？",
+        "pose": "shy"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "네, 야옹! …흠흠, 이번엔 너도 날 좀 다르게 불러 봐.",
+        "pose": "bounce",
+        "replies": [
+          "귀 두 쪽이 먼저 도착한 분?",
+          "대답에 야옹까지 덤으로 붙여 주는 분!"
+        ]
+      },
+      "B": {
+        "line": "좋아, 평소대로. 나 눈 감을게. 대답만 듣고도 널 알아보나 보자.",
+        "pose": "listen",
+        "replies": [
+          "찰칵! 네!",
+          "(코를 잡고 웃음을 참으며) 야옹, 택배 왔어요!"
+        ]
+      },
+      "AA": {
+        "line": "왼쪽 귀, 네! 오른쪽 귀, 네! 어? 하나가 비는데?",
+        "pose": "peek",
+        "replies": [
+          "(코를 잡고) 꼬리도 왔어요!",
+          "네가 빠졌잖아. 유이야?"
+        ]
+      },
+      "AB": {
+        "line": "네! 이번엔 한 글자도 안 붙였어. 셔터 누른 사람?",
+        "pose": "nod",
+        "replies": [
+          "(손을 든다) 야옹!",
+          "(나도 입을 꾹 다물고 손만 든다)"
+        ]
+      },
+      "BA": {
+        "line": "너지! 찰칵 소리에 나도 모르게 벌써 브이 했어.",
+        "pose": "bounce",
+        "replies": [
+          "(카메라를 드는 시늉을 한다) 그대로 한 장 더!",
+          "(반쪽 난 과자를 든다) 내가 깨문 소린데."
+        ]
+      },
+      "BB": {
+        "line": "너지? 코를 막아도 웃음소리는 새더라. 무슨 택배야?",
+        "pose": "giggle",
+        "replies": [
+          "(손을 편다) 조그마한 ‘네’ 하나요.",
+          "네가 나한테 두고 간 ‘야옹’이야."
+        ]
+      },
+      "AAA": {
+        "line": "꼬리 지금 내 손에 있거든. 코 막아도 네 목소린 다 알아!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "…응. 그냥 유이야, 하니까 귓속말이라도 하려나 했어.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "어쩐지 참기 쉽더라. 내 야옹 소리가 너한테 갔구나!",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "너도 참고 있어? 그럼 내가 먼저 질게… 네, 야옹!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "잠깐, 내가 옆으로 좀 갈게. 이번엔 같이 찍을래?",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "그럼 나 방금… 과자 반쪽 보고 브이 한 거야?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "잘 받았어. 그럼 나도 작게… 응, 여기 있어.",
+        "pose": "listen"
+      },
+      "BBB": {
+        "line": "야옹. 응, 내 거 맞네. …혹시 한 번만 더 배달해 줄래?",
+        "pose": "shy"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "Я, мяу! …Кхм. А теперь позови меня как-нибудь по-другому!",
+        "pose": "bounce",
+        "replies": [
+          "У кого оба уха приходят первыми?",
+          "Кто к каждому «я» в подарок даёт «мяу»?"
+        ]
+      },
+      "B": {
+        "line": "Ладно, как обычно. А я закрою глаза и попробую узнать тебя по голосу.",
+        "pose": "listen",
+        "replies": [
+          "Щёлк! Я!",
+          "(Зажимаю нос и хихикаю.) Мяу, вам доставка!"
+        ]
+      },
+      "AA": {
+        "line": "Левое здесь, правое здесь! Ой, а кого-то всё-таки не хватает…",
+        "pose": "peek",
+        "replies": [
+          "(Зажимаю нос.) И хвост здесь!",
+          "Тебя не хватает. Юи?"
+        ]
+      },
+      "AB": {
+        "line": "Я! Ни звука лишнего. А кто у нас нажал на кнопку?",
+        "pose": "nod",
+        "replies": [
+          "(Поднимаю руку.) Мяу!",
+          "(Тоже сжимаю губы и молча поднимаю руку.)"
+        ]
+      },
+      "BA": {
+        "line": "Это ты! Я только слышу «щёлк», а пальцы уже сами знак победы показывают!",
+        "pose": "bounce",
+        "replies": [
+          "(Делаю вид, что поднимаю камеру.) Не двигайся, ещё кадр!",
+          "(Показываю полпеченья.) Это у меня на зубах хрустнуло."
+        ]
+      },
+      "BB": {
+        "line": "Это ты. Нос-то можно зажать, а смешок всё равно вырвался. Что за доставка?",
+        "pose": "giggle",
+        "replies": [
+          "(Раскрываю ладонь.) Крохотное «я».",
+          "Твоё «мяу». Оно у меня осталось."
+        ]
+      },
+      "AAA": {
+        "line": "А хвост-то у меня в руках. Даже с зажатым носом тебя узнаю!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "…Я. Когда ты просто говоришь «Юи», мне кажется, что дальше будет какой-то секрет.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "Вот почему я удержалась. Моё «мяу» к тебе перебежало!",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "Ты тоже еле держишься? Ладно, я сдаюсь первая… Я, мяу!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Погоди, я подвинусь. Хочешь, в этот раз сфоткаемся вместе?",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "То есть я сейчас показала знак победы половинке печенья?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Доставлено. Тогда и я тихонечко… Да, я здесь.",
+        "pose": "listen"
+      },
+      "BBB": {
+        "line": "Мяу. Ага, моё. А можно заказать ещё одну доставку?",
+        "pose": "shy"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "¡Presente, miau!… A ver, ahora tú ponme un apodo, solo para esta lista.",
+        "pose": "bounce",
+        "replies": [
+          "¿La que llega con las orejas por delante?",
+          "¡La que dice «presente» y te regala un «miau»!"
+        ]
+      },
+      "B": {
+        "line": "Va, como siempre. Cierro los ojos, tú contestas y a ver si te reconozco.",
+        "pose": "listen",
+        "replies": [
+          "¡Chas! ¡Presente!",
+          "(Me tapo la nariz y aguanto la risa.) ¡Miau, llegó su paquete!"
+        ]
+      },
+      "AA": {
+        "line": "¡Oreja izquierda, presente! ¡Derecha, presente! Espera, ¿quién falta?",
+        "pose": "peek",
+        "replies": [
+          "(Me tapo la nariz.) ¡La cola también está presente!",
+          "Faltas tú. ¿Youyi?"
+        ]
+      },
+      "AB": {
+        "line": "¡Presente! Esta vez ni una palabra de más. A ver, ¿quién tomó la foto?",
+        "pose": "nod",
+        "replies": [
+          "(Levanto la mano.) ¡Miau!",
+          "(Aprieto los labios y solo levanto la mano.)"
+        ]
+      },
+      "BA": {
+        "line": "¡Eres tú! En cuanto oí el chasquido, ya estaba posando con los dedos en V.",
+        "pose": "bounce",
+        "replies": [
+          "(Finjo levantar la cámara.) No te muevas, va otra.",
+          "(Le enseño media galleta.) Fue el ruido de mi mordida."
+        ]
+      },
+      "BB": {
+        "line": "¡Eres tú! Te tapaste la nariz, pero se te escapó la risa. ¿Qué me traes?",
+        "pose": "giggle",
+        "replies": [
+          "(Abro la mano.) Un «presente» chiquitito.",
+          "Ese «miau» que dejaste aquí conmigo."
+        ]
+      },
+      "AAA": {
+        "line": "¡Pero si tengo la cola en la mano! Aunque te tapes la nariz, te reconozco por la voz.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "… Presente. Como dijiste solo «Youyi», creí que me ibas a contar un secreto.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "¡Con razón me aguanté! Resulta que el «miau» se te escapó a ti.",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "¿Tú también te estás aguantando? Bueno, me rindo… ¡Presente, miau!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Espera, te hago un huequito. ¿Te sumas a la foto?",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "O sea que… ¿estaba posando con los dedos en V para media galleta?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Ya lo recibí. Te contesto bajito yo también… Aquí estoy.",
+        "pose": "listen"
+      },
+      "BBB": {
+        "line": "Miau. Sí, es mío… ¿Te molestaría volver a entregármelo?",
+        "pose": "shy"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Presente, miau!… Quer dizer, presente. Agora inventa outro jeito de me chamar!",
+        "pose": "bounce",
+        "replies": [
+          "Quem chegou com as orelhas na frente?",
+          "Quem responde à chamada com um miado de brinde!"
+        ]
+      },
+      "B": {
+        "line": "Tá, como sempre. Vou fechar os olhos e ver se te reconheço quando você responder.",
+        "pose": "listen",
+        "replies": [
+          "Clic! Presente!",
+          "(Aperto o nariz e seguro o riso.) Miau, chegou uma entrega!"
+        ]
+      },
+      "AA": {
+        "line": "Orelha esquerda, presente! Direita, presente! Ué, tá faltando alguém…",
+        "pose": "peek",
+        "replies": [
+          "(Aperto o nariz.) A cauda também tá aqui!",
+          "Tá faltando você. Yui?"
+        ]
+      },
+      "AB": {
+        "line": "Presente! Dessa vez não falei nem uma palavrinha a mais. Quem tirou a foto?",
+        "pose": "nod",
+        "replies": [
+          "(Levanto a mão.) Miau!",
+          "(Também fecho bem a boca e só levanto a mão.)"
+        ]
+      },
+      "BA": {
+        "line": "É você! Foi só ouvir o clic que eu já fiz o sinal de paz e amor.",
+        "pose": "bounce",
+        "replies": [
+          "(Finjo que levanto a câmera.) Não mexe, mais uma!",
+          "(Mostro meio biscoito.) Foi o barulho da minha mordida."
+        ]
+      },
+      "BB": {
+        "line": "É você. Deu pra apertar o nariz, mas não deu pra segurar o riso. Entrega de quê?",
+        "pose": "giggle",
+        "replies": [
+          "(Abro a mão.) Um “presente” bem pequenininho.",
+          "Daquele “miau” que você deixou comigo."
+        ]
+      },
+      "AAA": {
+        "line": "Tô segurando a minha cauda aqui! Até com o nariz apertado eu reconheço sua voz.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "… Presente. Quando você disse só “Yui”, achei que ia me contar um segredo.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "Ah, por isso eu consegui me segurar. O meu miau foi parar aí com você!",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "Tá se segurando também? Tá bom, eu desisto primeiro… Presente, miau!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Peraí, deixa eu abrir espaço. Quer aparecer comigo nessa foto?",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "Quer dizer que eu fiz o sinal de paz e amor… pra meio biscoito?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Entrega recebida. Vou responder bem baixinho também… Tô aqui.",
+        "pose": "listen"
+      },
+      "BBB": {
+        "line": "Miau. É meu mesmo… Será que dá pra fazer essa entrega de novo?",
+        "pose": "shy"
+      }
+    }
+  }
+}

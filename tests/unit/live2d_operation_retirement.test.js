@@ -45,6 +45,41 @@ async function fixture(options = {}) {
     return f;
 }
 
+// The bundled SDK has two independent loading slots. An Idle may be
+// requested while a normal expression is still fetching its motion.
+for (const cancel of [false, true]) {
+    test(`an Idle start during a normal motion load preserves the pending ${cancel ? 'cancellation' : 'start'}`, async () => {
+        const f = await fixture(), entered = deferred(), gate = deferred();
+        let pending;
+        try {
+            f.native._loadMotion = async (group) => {
+                if (group === f.group) { entered.resolve(); await gate.promise; }
+                return f.motion();
+            };
+            const session = f.stage.acquire('chat-startup');
+            pending = f.stage.playMotion({ group: f.group, index: 0 });
+            await entered.promise;
+            assert.equal(f.native.state.reservePriority, 2);
+            assert.equal(await f.native.startMotion('Idle', 0, 1), true);
+            assert.equal(f.native.state.currentPriority, 1);
+            assert.equal(f.native.state.reservePriority, 2);
+            assert.ok(!f.manager._activeActionMotionOperation, 'idle has not started the pending expression');
+            if (cancel) f.stage.release(session.id, 'cancelled');
+            gate.resolve();
+            assert.equal(await pending, !cancel);
+            assert.equal(f.native.state.reservePriority, 0);
+            assert.equal(f.native.state.currentPriority, cancel ? 1 : 2);
+            if (cancel) assert.equal(f.native.state.currentGroup, 'Idle');
+            else f.stage.release(session.id, 'finished');
+            assert.equal(f.manager.hasActiveActionMotion(), false, 'the face can acquire its slot again');
+        } finally {
+            gate.resolve();
+            await pending?.catch(() => {});
+            f.release();
+        }
+    });
+}
+
 async function cancelledNative(options = {}) {
     const f = await fixture(options), entered = deferred(), gate = deferred();
     let starts = 0;
