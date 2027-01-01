@@ -19,7 +19,7 @@
 # this stage runs on the build machine's platform: a cross-platform build
 # (e.g. linux/arm64 from an amd64 host) builds the frontend natively
 # instead of under QEMU emulation. Only the dist files are copied out below.
-FROM --platform=$BUILDPLATFORM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS frontend-builder
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 WORKDIR /src
