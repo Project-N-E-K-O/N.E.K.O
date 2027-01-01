@@ -36,11 +36,13 @@ export function createStudioPage() {
     // A request can fail before the host accepts it. Keep watching the
     // original until a different subject or a successful action replaces it.
     if (card && card === state.card) {
-      // A save may finish before React paints the delivery. It can invalidate
-      // a feedback ID, but a delivery without one still needs its first reveal.
-      const changed = next.view?.revision !== card.revision || next.view?.work?.key !== state.view?.work?.key;
+      // A save may briefly hide the work and restore it before React paints.
+      // This exception ends when the requesting surface folds or the draft changes.
+      const workChanged = next.view?.work?.key !== state.view?.work?.key;
+      const awaitingPaint = !card.id && revealed !== card && listeners.size > 0
+        && (!workChanged || !state.view?.work);
       if (!next.view || next.view.lanlan_name !== state.view?.lanlan_name
-        || (changed && (card.id || revealed === card))) card = null;
+        || (!awaitingPaint && (workChanged || next.view.revision !== card.revision))) card = null;
     }
     // Folding the panel cancels navigation, but a successful read still
     // retires the original the server associated with that request.

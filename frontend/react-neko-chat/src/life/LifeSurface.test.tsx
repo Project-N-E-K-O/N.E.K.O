@@ -771,7 +771,24 @@ it.each(['compact', 'full'] as const)('shows a delivered %s original without gra
   expect(ops()).toEqual(['show_work']);
 });
 
-it.each(['saved', 'switched'] as const)('reveals a delivery once, only on the requesting page (%s)', next => {
+it('does not reopen history for an earlier draft after the chat was folded during delivery', () => {
+  push({});
+  const compact = <App chatSurfaceMode="compact" compactChatState="input" messages={[]} />;
+  const { rerender } = render(compact);
+  const handle = () => document.querySelector('.compact-history-visibility-handle');
+  expect(handle()).toHaveAttribute('aria-expanded', 'false');
+  click('toggle');
+  click('show_work');
+  rerender(<App chatSurfaceMode="minimized" messages={[]} />);
+  push({ op: 'show_work', result: 'ok', revision: 'saving' });
+  push({ revision: 'saved' });
+  push({ revision: 'another', work: { ...base.work!, key: 'b' } });
+  rerender(compact);
+  expect(handle()).toHaveAttribute('aria-expanded', 'false');
+  expect(ops()).toEqual(['show_work']);
+});
+
+it.each(['saved', 'switched', 'replaced'] as const)('reveals a delivery once, only on the requesting page (%s)', next => {
   const openHistory = vi.fn();
   push({});
   render(<LifeSurface messages={[]} openHistory={openHistory} />);
@@ -780,9 +797,10 @@ it.each(['saved', 'switched'] as const)('reveals a delivery once, only on the re
   act(() => {
     push({ op: 'show_book', result: 'ok', revision: 'saving', work: null });
     push({ revision: 'saved', lanlan_name: next === 'switched' ? 'B' : 'A' });
+    if (next === 'replaced') push({ work: { ...base.work!, key: 'b' } });
   });
   push({ revision: 'updated' });
-  expect(openHistory).toHaveBeenCalledTimes(next === 'switched' ? 0 : 1);
+  expect(openHistory).toHaveBeenCalledTimes(next === 'saved' ? 1 : 0);
   expect(ops()).toEqual(['show_book']);
 });
 
