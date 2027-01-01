@@ -175,6 +175,7 @@
         elements.message = document.getElementById('voice-identity-message');
         elements.retry = document.getElementById('voice-identity-retry');
         elements.start = document.getElementById('voice-identity-start');
+        elements.startLabel = document.getElementById('voice-identity-start-label') || elements.start;
         elements.finish = document.getElementById('voice-identity-finish');
         elements.cancel = document.getElementById('voice-identity-cancel');
         elements.profileControls = document.getElementById('voice-identity-profile-controls');
@@ -578,7 +579,8 @@
         const verification = payload && typeof payload.verification === 'object'
             ? payload.verification : null;
         if (!verification || typeof verification.passed !== 'boolean') return null;
-        const matchPercent = Number(verification.match_percent);
+        const rawScore = verification.match_percent;
+        const matchPercent = rawScore == null || rawScore === '' ? NaN : Number(rawScore);
         return {
             passed: verification.passed,
             matchPercent: Number.isFinite(matchPercent) ? matchPercent : null,
@@ -647,13 +649,13 @@
         if (state.effectiveEnabled) {
             return translate(
                 'voiceIdentity.verificationNextStepEnabled',
-                '全部设置已完成，声纹激活已开启。关闭此窗口后，在主界面重新开启麦克风即可说话；也可以查看并调整声纹设置。'
+                '声纹激活已开启，请在主界面重新开启麦克风'
             );
         }
         if (!state.requestedEnabled) {
             return translate(
                 'voiceIdentity.verificationNextStepDisabled',
-                '新声纹已保存。声纹激活目前处于关闭状态，可点击「查看声纹设置」开启，或直接关闭此窗口。'
+                '声纹激活已关闭，可前往设置开启'
             );
         }
         return translate(
@@ -709,9 +711,9 @@
         elements.start.hidden = state.busy || state.cancelPending
             || (state.profileAvailable && !state.enrollmentId);
         elements.start.disabled = pending || enrollmentUnavailable || Boolean(readiness && (state.enrollmentId ? readiness.canResume && !readiness.canResume() : !readiness.canStart()));
-        elements.start.textContent = state.enrollmentId
+        elements.startLabel.textContent = state.enrollmentId
             ? translate('voiceIdentity.continueEnrollment', '继续录入')
-            : translate('voiceIdentity.startEnrollment', '开始录入');
+            : translate('voiceIdentity.recordReference', '开始录制第 1 段', { index: 1 });
         elements.cancel.hidden = !state.cancelPending
             && !state.enrollmentId
             && !state.startSettled
@@ -863,11 +865,146 @@
         }
     }
 
+    // A single decorative wave follows the visible panel, including the saved-profile view.
+    let sky;
+    let resonance;
+    function initResonance(wave) {
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const svg = wave.querySelector('svg');
+        const effects = new Set();
+        const canAnimate = () => !reduced.matches && !document.hidden && !state.cancelPending;
+        function resetTilt() {
+            for (const key of ['--rx', '--ry', '--zoom']) wave.style.removeProperty(key);
+        }
+        function clearEffects() {
+            resetTilt();
+            for (const animation of effects) animation.cancel();
+        }
+        wave.addEventListener('pointerenter', event => {
+            if (event.pointerType === 'mouse' && canAnimate() && !state.recording) sky.pulseWave();
+        });
+        wave.addEventListener('pointermove', event => {
+            if (event.pointerType !== 'mouse' || !canAnimate()) return;
+            const rect = wave.getBoundingClientRect();
+            wave.style.setProperty('--rx', (0.5 - (event.clientY - rect.top) / rect.height) * 14 + 'deg');
+            wave.style.setProperty('--ry', ((event.clientX - rect.left) / rect.width - 0.5) * 18 + 'deg');
+            wave.style.setProperty('--zoom', '1.05');
+        });
+        wave.addEventListener('pointerleave', resetTilt);
+        document.addEventListener('visibilitychange', clearEffects);
+        reduced.addEventListener('change', () => {
+            clearEffects();
+            syncRecording();
+        });
+
+        // Keep the current orbit phase when the microphone starts or stops.
+        function syncRecording() {
+            wave.classList.toggle('is-recording', state.recording);
+            for (const light of svg.querySelectorAll('.resonance-light')) {
+                for (const animation of light.getAnimations()) {
+                    animation.updatePlaybackRate(state.recording ? 3 : 1);
+                }
+            }
+        }
+        function center(node, ratio = .5) {
+            const rect = node.getBoundingClientRect();
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height * ratio };
+        }
+        function playEffect(el, frames, duration, delay = 0) {
+            document.body.append(el);
+            const motion = el.animate(frames, { duration, delay, easing: 'ease-out', fill: 'both' });
+            effects.add(motion);
+            motion.onfinish = motion.oncancel = () => {
+                effects.delete(motion);
+                el.remove();
+            };
+        }
+        function spark(point, size, frames, duration, delay = 0, ring = false) {
+            const el = document.createElement('span');
+            el.className = ring ? 'resonance-spark is-ring' : 'resonance-spark';
+            el.setAttribute('aria-hidden', 'true');
+            Object.assign(el.style, {
+                left: point.x - size / 2 + 'px', top: point.y - size / 2 + 'px',
+                width: size + 'px', height: size + 'px'
+            });
+            playEffect(el, frames, duration, delay);
+        }
+        function pulse(origin, delay) {
+            spark(origin, 90, [{ scale: .25, opacity: .85 }, { scale: 2, opacity: 0 }], 560, delay, true);
+        }
+        function segmentDone(item) {
+            if (!canAnimate() || !svg.getClientRects().length) return;
+            const origin = center(svg, .445);
+            const target = center(item);
+            pulse(origin, 0);
+            spark(origin, 18, [
+                { transform: 'scale(.4)', opacity: 0 },
+                { transform: `translate(${(target.x - origin.x) * .35 + 24}px, ${(target.y - origin.y) * .55}px)`, opacity: 1 },
+                { transform: `translate(${target.x - origin.x}px, ${target.y - origin.y}px) scale(.5)`, opacity: 0 }
+            ], 540);
+        }
+        // Capture positions before the result card replaces the recording layout.
+        function finish() {
+            if (!canAnimate() || !svg.getClientRects().length) return;
+            const origin = center(svg, .445);
+            const rect = svg.getBoundingClientRect();
+            const bars = svg.cloneNode(true);
+            bars.removeAttribute('id');
+            for (const light of bars.querySelectorAll('.resonance-light')) light.remove();
+            bars.classList.add('resonance-finish');
+            Object.assign(bars.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px' });
+            playEffect(bars, [{ scale: 1 }, { scale: 0 }], 300);
+            for (const star of svg.querySelectorAll('.resonance-star')) {
+                const start = center(star);
+                spark(start, 18, [{ transform: 'none' }, {
+                    transform: `translate(${origin.x - start.x}px, ${origin.y - start.y}px)`
+                }], 300);
+            }
+            spark(origin, 54, [{ scale: 0 }, { scale: 1.15, opacity: 1 }, { scale: .7, opacity: 0 }], 480, 250);
+            pulse(origin, 300);
+            return origin;
+        }
+        function leaveIntro() {
+            const intro = elements.stepTitle.parentElement;
+            if (!canAnimate() || !intro.getClientRects().length) return;
+            const rect = intro.getBoundingClientRect();
+            const copy = intro.cloneNode(true);
+            copy.querySelector('h2').removeAttribute('id');
+            copy.setAttribute('aria-hidden', 'true');
+            copy.inert = true;
+            copy.classList.add('is-leaving');
+            Object.assign(copy.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px' });
+            playEffect(copy, [{ opacity: 1 }, { opacity: 0, translate: '0 -12px' }], 200);
+        }
+        return { syncRecording, segmentDone, finish, clearEffects, leaveIntro };
+    }
+    function initSky() {
+        if (!window.createVoiceSky) return;
+        sky = window.createVoiceSky();
+        elements.wave = document.querySelector('.identity-wave');
+        elements.rest = document.querySelector('.identity-rest');
+        resonance = initResonance(elements.wave);
+        elements.enrollment.addEventListener('click', event => {
+            if (event.target.closest('button:not(:disabled)')) sky.pulseWave();
+        });
+    }
+
     function renderEnrollment() {
         const resultVisible = Boolean(
             state.completionResult && state.completionResult.passed
         );
+        const origin = resonance && resultVisible && !state.resultWasVisible && resonance.finish();
         syncEnrollmentCardPosition(resultVisible);
+        if (sky) {
+            if (elements.enrollment.hidden) {
+                if (elements.wave.parentNode !== elements.rest) elements.rest.append(elements.wave);
+            } else if (elements.wave.parentNode !== elements.enrollment) {
+                elements.enrollment.insertBefore(elements.wave, elements.captureStatus);
+            }
+            if (!state.recording) elements.wave.style.removeProperty('--voice-level');
+            if (elements.wave.classList.contains('is-recording') !== state.recording) resonance.syncRecording();
+            if (state.cancelPending || (!resultVisible && state.resultWasVisible)) resonance.clearEffects();
+        }
         const active = state.segmentIndex > 0 || resultVisible;
         const captureVisible = !resultVisible && active
             && ['preparing', 'recording', 'checking', 'finalizing'].includes(state.uiPhase);
@@ -889,7 +1026,9 @@
             elements.matchPercent.textContent = hasScore ? `${matchPercent}%` : '';
         }
         if (elements.resultStatus && resultVisible) {
-            elements.resultStatus.textContent = enrollmentCompleteMessage();
+            elements.resultStatus.textContent = state.requestedEnabled && !state.effectiveEnabled
+                ? reasonMessage()
+                : translate('voiceIdentity.verificationSavedStatus', '你的声纹已保存');
         }
         if (elements.resultNext && resultVisible) {
             const nextStepText = enrollmentNextStepMessage();
@@ -956,13 +1095,21 @@
                 && (state.segmentPhase === 'ready' || state.segmentPhase === 'retry');
             elements.next.hidden = !nextVisible;
             elements.next.disabled = !nextVisible;
-            elements.next.textContent = translate(state.segmentPhase === 'retry' ? 'voiceIdentity.retrySegment' : 'voiceIdentity.nextSegment', state.segmentPhase === 'retry' ? '重录本段' : '开始下一段');
+            const nextIndex = state.segmentIndex + 1;
+            elements.next.textContent = state.segmentPhase === 'retry'
+                ? translate('voiceIdentity.retrySegment', '重录本段')
+                : nextIndex === ENROLLMENT_SEGMENT_COUNT
+                    ? translate('voiceIdentity.recordVerification', '开始录制验证音频')
+                    : translate('voiceIdentity.recordReference', '开始录制第 ' + nextIndex + ' 段', { index: nextIndex });
         }
         // While waiting for Next the prompt already shows the upcoming
         // sentence, so the count and progress follow the upcoming segment too.
         const displayedSegment = state.segmentPhase === 'ready'
             ? Math.min(ENROLLMENT_SEGMENT_COUNT, state.segmentIndex + 1)
             : state.segmentIndex;
+        if (resonance && state.segmentIndex > 0 && !elements.stepCount.textContent && !resultVisible) {
+            resonance.leaveIntro();
+        }
         if (elements.stepCount) {
             const fallback = '第 ' + displayedSegment + ' / ' + ENROLLMENT_SEGMENT_COUNT + ' 段';
             elements.stepCount.textContent = resultVisible ? '' : active
@@ -980,6 +1127,7 @@
                 item.classList.toggle('is-paw-stamped', false);
             } else if (!wasCompleted && completed && state.progressAnimationReady && !state.cancelPending) {
                 triggerStepPawStamp(item);
+                if (resonance && state.segmentPhase === 'ready' && !resultVisible) resonance.segmentDone(item);
             }
             if (typeof item.setAttribute === 'function') {
                 item.setAttribute('aria-current', current ? 'step' : 'false');
@@ -993,7 +1141,7 @@
             }
             item.textContent = completed ? '' : String(index + 1);
         });
-        if (elements.stepTitle) elements.stepTitle.textContent = active ? translate('voiceIdentity.readingPromptLabel', '朗读提示语') : translate('voiceIdentity.privacyTitle', '请录制三段参考和一段验证录音');
+        if (elements.stepTitle) elements.stepTitle.textContent = active ? translate('voiceIdentity.readingPromptLabel', '朗读提示语') : translate('voiceIdentity.stageTitle', '让她认识你的声音');
         if (elements.stepBody) elements.stepBody.textContent = translate('voiceIdentity.activeRecordingBody', '请按平时的音量和语速朗读下面的完整句子。');
         if (elements.prompt) {
             let promptIndex = 0;
@@ -1017,6 +1165,13 @@
                 }
             }
             elements.prompt.hidden = !prompt;
+        }
+        if (origin) {
+            const badge = elements.result.querySelector('.verification-success-icon');
+            const rect = badge.getBoundingClientRect();
+            // Start where the two stars met, even when the result reflows the page.
+            const shift = origin.y - rect.top - rect.height / 2;
+            badge.style.setProperty('--verification-rise', Math.max(-300, Math.min(300, shift)) + 'px');
         }
     }
 
@@ -1124,6 +1279,7 @@
         }
         const rms = Math.sqrt(sumSquares / chunk.length);
         if (readiness) readiness.updateMeter(rms);
+        if (sky) elements.wave.style.setProperty('--voice-level', String(.42 + Math.min(1, rms * 8)));
         const active = rms >= ACTIVE_FRAME_RMS;
         const now = performance.now();
         if (active) {
@@ -1801,7 +1957,7 @@
                             if (Number.isInteger(canonicalNext)
                                 && canonicalNext >= 1 && canonicalNext <= ENROLLMENT_SEGMENT_COUNT
                                 && canonicalNext !== segment) {
-                                if (canonicalNext === 1 && segment === 3) {
+                                if (canonicalNext === 1) {
                                     state.saving = false;
                                     state.segmentIndex = 1;
                                     state.segmentPhase = 'retry'; state.uiPhase = 'retry';
@@ -2323,8 +2479,30 @@
         dialog.showModal();
     }
 
+    function emphasizeClipCounts() {
+        const sequence = document.querySelector?.('.identity-sequence');
+        if (!sequence) return;
+        const text = translate('voiceIdentity.privacyTitle', '先录 3 段参考音频，再录 1 段验证音频');
+        const fragments = text.split(/([13](?:\s*段|回|회)?)/u);
+        sequence.replaceChildren(...fragments.map((text, index) => {
+            if (index % 2 === 0) return text;
+            const count = document.createElement('strong');
+            count.textContent = text;
+            return count;
+        }));
+    }
+
     async function initialize() {
         cacheElements();
+        emphasizeClipCounts();
+        window.addEventListener('localechange', emphasizeClipCounts);
+        // Decorative effects must not block guide, microphone or enrollment controls.
+        try {
+            initSky();
+        } catch (error) {
+            sky = resonance = null;
+            console.warn('Voice sky unavailable', error);
+        }
         upgradeFilterSwitch();
         initializeUsageGuide();
         if (typeof window.createVoiceIdentityReadiness === 'function') readiness = window.createVoiceIdentityReadiness({
