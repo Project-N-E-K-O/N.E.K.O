@@ -1,0 +1,71 @@
+{
+  "ui": {
+    "week": "Week 2",
+    "day": "Day {day}",
+    "optional": "Optional",
+    "watch": "Show me",
+    "restart": "Restart",
+    "back": "Episodes",
+    "next": "Next day",
+    "continue15": "Go to Day 15",
+    "rotate": "Turn your device sideways for a better view.",
+    "press": "Tap the glowing spot.",
+    "drag": "Press and hold Youyi, then drag.",
+    "right": "A little farther to the right.",
+    "inward": "Drag back toward the middle.",
+    "declined": "Canceled. No bookmark saved.",
+    "noNote": "No bookmark this time. To leave one later, type your next step in work mode.",
+    "blank": "We’ll leave room for a name"
+  },
+  "episodes": [
+    {
+      "title": "Who took the photo?",
+      "choices": [
+        "Put Xiaoman.",
+        "Leave it blank. I’ll think of a good one."
+      ]
+    },
+    {
+      "title": "Just a sliver of the window",
+      "choices": [
+        "I can see now. The ears can stay.",
+        "All done. Come on back."
+      ]
+    },
+    {
+      "title": "Who bit my ID photo?",
+      "choices": [
+        "Then put the candy back the way it was.",
+        "Keep it. I’d know that bite anywhere."
+      ]
+    },
+    {
+      "title": "Who loves candy, really?",
+      "choices": [
+        "You’re the one who ate it.",
+        "I like it too. Make that both of us."
+      ]
+    },
+    {
+      "title": "One ear for the sea",
+      "choices": [
+        "{resume}",
+        "You want to come too?"
+      ]
+    },
+    {
+      "title": "Ten seconds to go",
+      "choices": [
+        "Nope. I’m keeping both lines.",
+        "I’m counting down too."
+      ]
+    },
+    {
+      "title": "You draw, I guess",
+      "choices": [
+        "Turn it upside down. Two fish tails!",
+        "The prompt was a fish. I drew you."
+      ]
+    }
+  ]
+}

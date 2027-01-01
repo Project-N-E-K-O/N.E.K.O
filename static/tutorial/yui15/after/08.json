@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "点名时间到！按快门的那位，在吗？",
+    "replies": [
+      "（举手）到！下一位，林悠怡！",
+      "还是照原来那样叫我吧。"
+    ],
+    "context": "悠怡说，合照上总不能写「按快门的那位」。"
+  },
+  "zh-TW": {
+    "line": "那我點名囉——按快門的那位？",
+    "replies": [
+      "（舉手）有！下一位，林悠怡！",
+      "還是照原本那樣叫我就好。"
+    ],
+    "context": "悠怡說，合照上總不能寫「按快門的那位」。"
+  },
+  "en": {
+    "line": "Roll call! The one who pressed the shutter?",
+    "replies": [
+      "(I raise my hand.) Here! Next up, Lin Youyi!",
+      "I like what you usually call me."
+    ],
+    "context": "Youyi said she couldn’t put “the one who pressed the shutter” next to her signature."
+  },
+  "ja": {
+    "line": "じゃ、点呼しまーす。シャッターを押した人〜？",
+    "replies": [
+      "（手を挙げる）はーい！次、ユーイさーん！",
+      "いつもの呼び方がいいな。"
+    ],
+    "context": "ユーイは写真に「シャッターを押した人」と書くのは変だと言った。"
+  },
+  "ko": {
+    "line": "자, 출석 부른다! 셔터 누른 사람?",
+    "replies": [
+      "(손 번쩍) 네! 다음은 임유이!",
+      "그냥 평소처럼 불러 줘."
+    ],
+    "context": "유이는 사진에 ‘셔터 누른 사람’이라고 쓸 순 없다고 했다."
+  },
+  "ru": {
+    "line": "Перекличка! Кто у нас нажал на кнопку?",
+    "replies": [
+      "(Поднимаю руку) Я! Дальше — Линь Юи!",
+      "Лучше зови меня как обычно."
+    ],
+    "context": "Юи сказала, что на фото не напишешь «тот, кто нажал на кнопку»."
+  },
+  "es": {
+    "line": "¡Paso lista! ¿Quién tomó la foto?",
+    "replies": [
+      "(Levanto la mano) ¡Presente! Sigue Lin Youyi.",
+      "Mejor llámame como siempre."
+    ],
+    "context": "Youyi dijo que no iba a poner «quien tomó la foto» junto a su firma."
+  },
+  "pt": {
+    "line": "Hora da chamada! Quem tirou a foto?",
+    "replies": [
+      "(Levanto a mão) Presente! Agora, Lin Youyi!",
+      "Pode me chamar como sempre."
+    ],
+    "context": "Yui disse que não dava pra escrever “quem tirou a foto” ao lado do próprio nome."
+  }
+}

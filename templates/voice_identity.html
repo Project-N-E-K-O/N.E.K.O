@@ -5,69 +5,88 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="voiceIdentity.pageTitle">Owner 声纹</title>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
-    <script src="/static/i18n-i18next.js?v={{ static_asset_version }}-local-audio-copy-v25"></script>
+    <script src="/static/i18n-i18next.js?v={{ static_asset_version }}-sky-v4"></script>
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/voice_identity.css?v={{ static_asset_version }}-qingchuang-xinghui-v4">
+    <link rel="stylesheet" href="/static/css/voice_sky.css?v={{ static_asset_version }}-1">
+    <link rel="stylesheet" href="/static/css/voice_identity.css?v={{ static_asset_version }}-sky-v9">
     <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/microphone-input.js?v={{ static_asset_version }}" defer></script>
-    <script src="/static/js/voice-identity-readiness.js?v={{ static_asset_version }}-flow-rework-v3" defer></script>
-    <script src="/static/js/voice_identity.js?v={{ static_asset_version }}-flow-rework-v3" defer></script>
+    <script src="/static/js/voice-identity-readiness.js?v={{ static_asset_version }}-sky-v2" defer></script>
+    <script src="/static/js/voice_sky.js?v={{ static_asset_version }}-2" defer></script>
+    <script src="/static/js/voice_identity.js?v={{ static_asset_version }}-sky-v6" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body class="nk nk-standalone-page voice-identity-page">
+    <div class="voice-sky" aria-hidden="true">
+        <div class="voice-constellation"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    </div>
     <main class="voice-identity-shell container">
-        <header class="voice-identity-header container-header page-title-bar">
+        <header class="voice-identity-header container-header page-title-bar nk-page-header">
             <div class="voice-identity-brand">
                 <span class="brand-star nk-star nk-star--mark nk-star--idle" aria-hidden="true"></span>
                 <h2 data-i18n="voiceIdentity.pageTitle" data-i18n-aria="voiceIdentity.pageTitle" aria-label="Owner 声纹" data-text="Owner 声纹">Owner 声纹</h2>
             </div>
-            <div class="neko-window-controls">
-                <button type="button" class="neko-window-control-btn"
-                    data-neko-window-control="pin"
-                    data-i18n-title="common.pinWindow"
-                    data-i18n-aria="common.pinWindow"
-                    title="置顶窗口"
-                    aria-label="置顶窗口"
-                    aria-pressed="false"
-                    hidden>
-                    <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
+            <div class="neko-window-actions">
+                <button type="button" id="voice-theme" class="nk-btn nk-btn--ghost nk-btn--sm"
+                    data-i18n-aria="badminton.theme.next" aria-label="切换主题"></button>
+                <button type="button" class="voice-identity-guide-trigger nk-btn nk-btn--ghost nk-btn--sm" id="voice-identity-guide-open"
+                    aria-haspopup="dialog" aria-controls="voice-identity-guide" data-i18n-aria="voiceIdentity.setupGuideTitle" aria-label="使用说明">
+                    <svg class="nk-icon" data-nk-icon="help" aria-hidden="true"></svg>
+                    <span data-i18n="voiceIdentity.setupGuideTitle">使用说明</span>
                 </button>
-                <button type="button" class="neko-window-control-btn"
-                    data-neko-window-control="minimize"
-                    data-i18n-title="common.minimize"
-                    data-i18n-aria="common.minimize"
-                    title="最小化"
-                    aria-label="最小化">
-                    <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
-                </button>
-                <button type="button" class="neko-window-control-btn"
-                    data-neko-window-control="maximize"
-                    data-i18n-title="common.maximize"
-                    data-i18n-aria="common.maximize"
-                    title="最大化"
-                    aria-label="最大化">
-                    <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
-                </button>
-                <button type="button" class="close-page-btn"
-                    data-neko-window-control="close"
-                    data-i18n-title="common.close"
-                    data-i18n-aria="common.close"
-                    title="关闭"
-                    aria-label="关闭">
-                    <svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg>
-                </button>
+                <div class="neko-window-controls">
+                    <button type="button" class="neko-window-control-btn"
+                        data-neko-window-control="pin"
+                        data-i18n-title="common.pinWindow"
+                        data-i18n-aria="common.pinWindow"
+                        title="置顶窗口"
+                        aria-label="置顶窗口"
+                        aria-pressed="false"
+                        hidden>
+                        <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
+                    </button>
+                    <button type="button" class="neko-window-control-btn"
+                        data-neko-window-control="minimize"
+                        data-i18n-title="common.minimize"
+                        data-i18n-aria="common.minimize"
+                        title="最小化"
+                        aria-label="最小化">
+                        <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
+                    </button>
+                    <button type="button" class="neko-window-control-btn"
+                        data-neko-window-control="maximize"
+                        data-i18n-title="common.maximize"
+                        data-i18n-aria="common.maximize"
+                        title="最大化"
+                        aria-label="最大化">
+                        <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
+                    </button>
+                    <button type="button" class="close-page-btn"
+                        data-neko-window-control="close"
+                        data-i18n-title="common.close"
+                        data-i18n-aria="common.close"
+                        title="关闭"
+                        aria-label="关闭">
+                        <svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg>
+                    </button>
+                </div>
             </div>
         </header>
 
         <div class="container-content">
             <div class="voice-identity-content">
+                <div class="identity-rest" aria-hidden="true"></div>
                 <section class="status-card" aria-labelledby="profile-status-title">
+                    <div class="identity-heading">
+                        <svg class="nk-icon" data-nk-icon="shield" aria-hidden="true"></svg>
+                        <span data-i18n="voiceIdentity.settingsTitle">声纹设置</span>
+                    </div>
                     <div class="status-copy">
                         <span class="status-dot" id="voice-identity-status-dot" aria-hidden="true"></span>
                         <div>
@@ -78,8 +97,12 @@
                                 data-i18n="voiceIdentity.profileMissing">尚未录入 Owner 声纹</p>
                         </div>
                     </div>
-                    <button type="button" class="voice-identity-guide-trigger nk-btn nk-btn--secondary nk-btn--sm" id="voice-identity-guide-open"
-                        aria-haspopup="dialog" aria-controls="voice-identity-guide" data-i18n="voiceIdentity.setupGuideTitle">使用说明</button>
+                    <div class="identity-locked">
+                        <div><span data-i18n="voiceIdentity.filterLabel">声纹激活语音对话</span>
+                            <svg class="nk-icon" data-nk-icon="lock" aria-hidden="true"></svg></div>
+                        <div><span data-i18n="voiceIdentity.wakeEnable">启用唤醒词</span>
+                            <svg class="nk-icon" data-nk-icon="lock" aria-hidden="true"></svg></div>
+                    </div>
                 </section>
 
                 <section class="profile-card" id="voice-identity-profile-controls"
@@ -125,6 +148,7 @@
 
                 <section class="resource-card" id="voice-identity-resource-card" aria-labelledby="voice-resource-title">
                     <div class="resource-header-row">
+                        <svg class="nk-icon" data-nk-icon="mic" aria-hidden="true"></svg>
                         <h2 class="resource-card-title" id="voice-resource-title" data-i18n="voiceIdentity.resourceSettingsTitle">设备与组件</h2>
                         <div class="resource-header-actions">
                             <button type="button" class="secondary-button nk-btn nk-btn--secondary nk-btn--sm" id="voice-identity-input-settings" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.inputSettings" hidden>麦克风设置</button>
@@ -142,7 +166,13 @@
                                 </div>
                                 <p id="voice-identity-resource-targets" class="resource-progress-targets" hidden></p>
                                 <progress id="voice-identity-resource-progress" max="1" aria-labelledby="voice-identity-resource-phase" hidden></progress>
-                                <p id="voice-identity-resource-download-info" class="resource-download-info" hidden></p>
+                                <div class="resource-transfer">
+                                    <span id="voice-identity-resource-download-info" class="resource-download-info" hidden></span>
+                                    <span class="resource-attempt">
+                                        <svg class="nk-icon nk-icon--sm" data-nk-icon="refresh" aria-hidden="true"></svg>
+                                        <span id="voice-identity-resource-attempt"></span>
+                                    </span>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -150,7 +180,8 @@
                         <div class="resource-actions" id="voice-identity-resource-actions">
                             <button type="button" class="secondary-button nk-btn nk-btn--secondary" id="voice-identity-prepare" data-i18n="voiceIdentity.resourcePrepare">检查资源</button>
                             <button type="button" class="secondary-button nk-btn nk-btn--secondary" id="voice-identity-repair" data-i18n="voiceIdentity.resourceRepairButton">修复资源</button>
-                            <button type="button" class="secondary-button nk-btn nk-btn--ghost" id="voice-identity-resource-cancel" data-i18n="voiceIdentity.resourceCancel" hidden>取消资源操作</button>
+                            <button type="button" class="secondary-button nk-btn nk-btn--secondary nk-btn--sm" id="voice-identity-resource-cancel"
+                                aria-label="取消资源操作" data-i18n-aria="voiceIdentity.resourceCancel" data-i18n="common.cancel" hidden>取消</button>
                         </div>
                     </div>
                     <p id="voice-identity-input-summary" role="status" aria-live="polite" hidden></p>
@@ -199,6 +230,11 @@
                 <section class="enrollment-card" id="voice-identity-enrollment"
                     aria-labelledby="voice-identity-step-title">
                     <div class="enrollment-copy">
+                        <div class="identity-intro">
+                            <h2 id="voice-identity-step-title" tabindex="-1"
+                                data-i18n="voiceIdentity.stageTitle">让她认识你的声音</h2>
+                            <p class="identity-sequence">先录 3 段参考音频，再录 1 段验证音频</p>
+                        </div>
                         <div class="segment-progress" id="voice-identity-progress" role="list"
                             data-i18n-aria="voiceIdentity.progressLabel" aria-label="四段录入进度">
                             <span role="listitem" data-step="1" data-i18n-aria="voiceIdentity.step1Aria" aria-label="第 1 段">1</span>
@@ -206,31 +242,50 @@
                             <span role="listitem" data-step="3" data-i18n-aria="voiceIdentity.step3Aria" aria-label="第 3 段">3</span>
                             <span role="listitem" data-step="4" data-i18n-aria="voiceIdentity.step4Aria" aria-label="第 4 段">4</span>
                         </div>
+                        <div class="identity-labels" aria-hidden="true">
+                            <span data-i18n="voiceIdentity.referenceOne">参考一</span>
+                            <span data-i18n="voiceIdentity.referenceTwo">参考二</span>
+                            <span data-i18n="voiceIdentity.referenceThree">参考三</span>
+                            <span data-i18n="voiceIdentity.verifyStep">验证</span>
+                        </div>
                         <p class="step-count" id="voice-identity-step-count" aria-live="polite"
                             aria-atomic="true"></p>
                         <p class="eyebrow" id="voice-identity-eyebrow"
                             data-i18n="voiceIdentity.localOnly" hidden>所有音频都在本地服务中处理</p>
-                        <h2 id="voice-identity-step-title" tabindex="-1"
-                            data-i18n="voiceIdentity.privacyTitle">请录制三段参考和一段验证录音</h2>
                         <p id="voice-identity-step-body" class="enrollment-help" hidden></p>
                         <div id="voice-identity-result" class="verification-result" hidden
                             aria-labelledby="voice-identity-result-title">
                             <div class="verification-result-summary" role="status" aria-live="polite" aria-atomic="true">
-                                <div class="verification-success-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="check"></svg></div>
-                                <h2 id="voice-identity-result-title"
-                                    data-i18n="voiceIdentity.verificationResultTitle">声纹验证通过</h2>
-                                <p class="verification-score-label"
-                                    data-i18n="voiceIdentity.verificationScoreLabel">最低声纹相似度</p>
-                                <strong id="voice-identity-match-percent" class="verification-score">—</strong>
+                                <svg class="verification-success-icon" viewBox="-150 -78 300 156" aria-hidden="true">
+                                    <defs>
+                                        <linearGradient id="verification-lit" x2="1" y2=".65">
+                                            <stop stop-color="var(--nk-lit-a)"/>
+                                            <stop offset="1" stop-color="var(--nk-lit-b)"/>
+                                        </linearGradient>
+                                        <path id="verification-star" d="M0 -13Q1 -1 13 0Q1 1 0 13Q-1 1 -13 0Q-1 -1 0 -13Z"/>
+                                    </defs>
+                                    <g fill="none" stroke="currentColor" stroke-width="1.7">
+                                        <ellipse rx="110" ry="34" transform="rotate(23)"/>
+                                        <ellipse rx="110" ry="34" transform="rotate(-23)"/>
+                                    </g>
+                                    <use href="#verification-star" transform="translate(92 -48)"/>
+                                    <use href="#verification-star" transform="translate(-93 47) scale(.72)"/>
+                                    <circle r="47" fill-opacity=".25" stroke="currentColor" stroke-opacity=".65"/>
+                                    <circle r="40" fill="url(#verification-lit)" stroke="currentColor" stroke-width="2"/>
+                                    <path class="verification-check" d="M-17 0l11 11L18 -13" stroke="var(--nk-on-lit)"
+                                        stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+                                </svg>
+                                <h2 id="voice-identity-result-title" data-i18n="voiceIdentity.verificationResultTitle">声纹验证通过</h2>
                                 <p id="voice-identity-result-status" class="verification-result-status"
-                                    data-i18n="voiceIdentity.verificationSavedStatus">
-                                    Owner 声纹已保存，声纹激活已开启。
-                                </p>
-                                <p id="voice-identity-result-next" class="verification-result-next"
-                                    data-nk-highlight-refs
-                                    data-i18n="voiceIdentity.verificationNextStepEnabled">
-                                    全部设置已完成，声纹激活已开启。关闭此窗口后，在主界面重新开启麦克风即可说话；也可以查看并调整声纹设置。
-                                </p>
+                                    data-i18n="voiceIdentity.verificationSavedStatus">你的声纹已保存</p>
+                                <div class="verification-score-row">
+                                    <span data-i18n="voiceIdentity.verificationScoreLabel">最低声纹相似度</span>
+                                    <strong id="voice-identity-match-percent" class="verification-score">—</strong>
+                                </div>
+                                <div class="verification-result-next">
+                                    <svg class="nk-icon" data-nk-icon="info" aria-hidden="true"></svg>
+                                    <span id="voice-identity-result-next" data-nk-highlight-refs></span>
+                                </div>
                             </div>
                             <div class="verification-result-actions">
                                 <button type="button" class="nk-btn nk-btn--primary" id="voice-identity-result-close"
@@ -239,8 +294,29 @@
                                     data-i18n="voiceIdentity.verificationManageSettings">查看声纹设置</button>
                             </div>
                         </div>
-                        <blockquote id="voice-identity-prompt" class="voice-prompt" hidden
-                            role="status" aria-live="polite" aria-atomic="true"></blockquote>
+                    </div>
+                    <blockquote id="voice-identity-prompt" class="voice-prompt" hidden
+                        role="status" aria-live="polite" aria-atomic="true"></blockquote>
+                    <div class="identity-wave">
+                        <svg id="voice-wave" viewBox="0 -178 800 400" aria-hidden="true"
+                            data-levels="4 12 25 10 36 19 9 3">
+                            <g transform="translate(400 0) scale(1.11)" fill="none" stroke="currentColor" stroke-width="2.5">
+                                <g class="resonance-track">
+                                    <ellipse rx="134" ry="44"/>
+                                    <g class="resonance-light" fill="currentColor" stroke="none">
+                                        <circle r="3"/><circle r="2"/><circle r="1"/>
+                                        <path class="resonance-star" d="M0 -17Q2 -2 17 0Q2 2 0 17Q-2 2 -17 0Q-2 -2 0 -17Z"/>
+                                    </g>
+                                </g>
+                                <g class="resonance-track">
+                                    <ellipse rx="134" ry="44"/>
+                                    <g class="resonance-light" fill="currentColor" stroke="none">
+                                        <circle r="3"/><circle r="2"/><circle r="1"/>
+                                        <path class="resonance-star" d="M0 -10Q1 -1 10 0Q1 1 0 10Q-1 1 -10 0Q-1 -1 0 -10Z"/>
+                                    </g>
+                                </g>
+                            </g>
+                        </svg>
                     </div>
                     <div class="capture-status" id="voice-identity-capture-status" hidden role="status"
                         aria-live="polite" aria-atomic="true">
@@ -250,10 +326,16 @@
                             data-i18n="voiceIdentity.voiceWaiting">等待说话</span>
                             <span class="recording-timer" id="voice-identity-timer" aria-hidden="true"></span>
                     </div>
+                    <p class="identity-tip">
+                        <svg class="nk-icon" data-nk-icon="info" aria-hidden="true"></svg>
+                        <span data-i18n="voiceIdentity.quietTip">请在安静的环境中，用平时的语速自然说话。</span>
+                    </p>
                     <div class="enrollment-actions" id="voice-identity-actions">
-                        <button type="button" class="primary-button nk-btn nk-btn--primary" id="voice-identity-start"
-                            aria-describedby="voice-identity-start-hint"
-                            data-i18n="voiceIdentity.enrollAndEnable">开始录入</button>
+                        <button type="button" class="primary-button nk-btn nk-btn--primary nk-btn--lg" id="voice-identity-start"
+                            aria-describedby="voice-identity-start-hint">
+                            <svg class="nk-icon" data-nk-icon="mic" aria-hidden="true"></svg>
+                            <span id="voice-identity-start-label">开始录制第 1 段</span>
+                        </button>
                         <button type="button" class="primary-button nk-btn nk-btn--primary" id="voice-identity-finish" hidden
                             data-i18n="voiceIdentity.finish">说完了</button>
                         <button type="button" class="primary-button nk-btn nk-btn--primary" id="voice-identity-next" hidden
@@ -266,6 +348,10 @@
                         role="status" aria-live="polite" aria-atomic="true"></p>
                     <button type="button" class="secondary-button retry-connection nk-btn nk-btn--secondary" id="voice-identity-retry"
                         data-i18n="voiceIdentity.retryConnection" hidden>重试连接</button>
+                    <p class="identity-privacy">
+                        <svg class="nk-icon" data-nk-icon="lock" aria-hidden="true"></svg>
+                        <span data-i18n="voiceIdentity.privacyShort">验证通过后仅加密保存声纹，不保留原始录音</span>
+                    </p>
                 </section>
 
             </div>
@@ -295,7 +381,7 @@
             <ol class="voice-identity-guide-steps">
                 <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideResources">确认本地声纹识别组件已就绪（首次使用如未加载，点击「检查资源」）</li>
                 <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideInput">选择你常用的麦克风并试录一句，确认收音清晰</li>
-                <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideEnrollment">点击「开始录入」，按提示自然朗读 4 句话即可完成</li>
+                <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideEnrollment">点击「开始录制第 1 段」，按提示自然朗读 4 句话即可完成</li>
             </ol>
             <details class="voice-identity-guide-notes">
                 <summary><h3 data-i18n="voiceIdentity.setupGuideVoiceNotesTitle">录音贴士与隐私说明</h3></summary>

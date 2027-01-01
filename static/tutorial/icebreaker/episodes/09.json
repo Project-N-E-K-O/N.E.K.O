@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "刚出站，尾巴尖就伸到你那边了。它非说那朵云像鱼。",
+        "pose": "peek",
+        "replies": [
+          "（用指尖在玻璃上描出那条鱼）",
+          "咱俩换个位置，让它看个够。"
+        ]
+      },
+      "B": {
+        "line": "好呀，就从时刻表上出发！咱俩上船了，尾巴往哪儿搁？",
+        "pose": "bounce",
+        "replies": [
+          "伸进水里，正好当桨。",
+          "（把尾巴画成船头的小旗子）"
+        ]
+      },
+      "AA": {
+        "line": "你手指往哪儿游，尾巴就追到哪儿……慢点儿！",
+        "pose": "lean",
+        "replies": [
+          "（慢慢游回你那半扇窗）",
+          "（指尖离开玻璃，忽然停住）"
+        ]
+      },
+      "AB": {
+        "line": "换好了。哎？拐了个弯，云又跑到你那边了。",
+        "pose": "surprise",
+        "replies": [
+          "（往窗户正中间挪挪）一起看？",
+          "它追车追累了吧？给它让个座。"
+        ]
+      },
+      "BA": {
+        "line": "我划了半天……怎么又绕回九点四十那个零了？",
+        "pose": "ask",
+        "replies": [
+          "（添一支桨）我划另一边。",
+          "（给那个零添两只猫耳朵）"
+        ]
+      },
+      "BB": {
+        "line": "这小旗子怎么耷拉着呀？哦，纸上一点风都没有。",
+        "pose": "listen",
+        "replies": [
+          "（朝纸上的小旗子吹一口气）",
+          "（在船头画三道弯弯的风）"
+        ]
+      },
+      "AAA": {
+        "line": "抓到了！……咦，你用一条云做的鱼，把我尾巴骗回来了。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "哎，碰到鼻子了……刚才追鱼的明明是尾巴，怎么我也跟来了？",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "再近一点……你看，玻璃上两个鼻尖印，挨上了。",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "它坐下啦。你看，咱俩膝盖上那一小块阴凉。",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "一，二……划直了！哎，纸到头了，别停，我再接一张！",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "小猫岛！再绕一圈吧，我还没给它画胡子呢。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "奇怪，纸上那条没动……我这条倒是翘起来了。",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "第三道风能擦掉吗？我刘海都快吹没啦！",
+        "pose": "surprise"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "才剛出站，尾巴尖就伸到你那邊去了。它硬說那朵雲像魚。",
+        "pose": "peek",
+        "replies": [
+          "（用指尖在玻璃上描出那條魚）",
+          "我們換位子，讓它看個過癮。"
+        ]
+      },
+      "B": {
+        "line": "好啊，就從時刻表出發！我們都上船了，尾巴放哪裡？",
+        "pose": "bounce",
+        "replies": [
+          "伸到水裡，剛好拿來划。",
+          "（把尾巴畫成船頭的小旗子）"
+        ]
+      },
+      "AA": {
+        "line": "你的手指游到哪裡，尾巴就追到哪裡……慢一點啦！",
+        "pose": "lean",
+        "replies": [
+          "（慢慢游回妳那半邊窗戶）",
+          "（指尖離開玻璃，突然停住）"
+        ]
+      },
+      "AB": {
+        "line": "換好了。欸？轉個彎，雲又跑到你那邊去了。",
+        "pose": "surprise",
+        "replies": [
+          "（往窗戶正中間挪一點）一起看？",
+          "它追火車追累了吧？讓個位子給它。"
+        ]
+      },
+      "BA": {
+        "line": "我划了老半天……怎麼又繞回九點四十那個零了？",
+        "pose": "ask",
+        "replies": [
+          "（再畫一支槳）另一邊我來划。",
+          "（幫那個零加上兩隻貓耳朵）"
+        ]
+      },
+      "BB": {
+        "line": "小旗子怎麼垂下來了？喔，紙上一點風都沒有嘛。",
+        "pose": "listen",
+        "replies": [
+          "（朝紙上的小旗子吹一口氣）",
+          "（在船頭畫三道彎彎的風）"
+        ]
+      },
+      "AAA": {
+        "line": "抓到了！……咦，一條雲做的魚，就把我尾巴騙回來了。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "哎唷，碰到鼻子了……追魚的明明是尾巴，怎麼連我也跟過來了？",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "再靠近一點……你看，玻璃上兩個鼻尖的印子，碰在一起了。",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "它坐下來了耶。你看，我們膝蓋上多了一小塊陰影。",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "一、二……划直了！啊，紙不夠長。先別停，我再接一張！",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "小貓島！再繞一圈啦，我還沒幫牠畫鬍鬚耶。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "奇怪，紙上那條尾巴沒動……我這條倒是翹起來了。",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "第三道風可以擦掉嗎？我的瀏海都快被吹光了啦！",
+        "pose": "surprise"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "We’ve barely left the station and my tail’s on your side! It says that cloud’s a fish.",
+        "pose": "peek",
+        "replies": [
+          "(I trace the fish on the glass with my fingertip.)",
+          "Let’s switch seats. Give it a good look."
+        ]
+      },
+      "B": {
+        "line": "Sure! We’ll launch from the timetable. We’re both aboard. Where does my tail go?",
+        "pose": "bounce",
+        "replies": [
+          "Dip it in the water. There’s our oar!",
+          "(I draw her tail as a little flag at the bow.)"
+        ]
+      },
+      "AA": {
+        "line": "My tail’s chasing your finger wherever it swims… Slow down!",
+        "pose": "lean",
+        "replies": [
+          "(I swim it slowly back to your half of the window.)",
+          "(I lift my finger off the glass and stop short.)"
+        ]
+      },
+      "AB": {
+        "line": "Okay, we’ve switched. Huh? One bend in the tracks and the cloud’s on your side again.",
+        "pose": "surprise",
+        "replies": [
+          "(I scoot toward the middle of the window.) Share the view?",
+          "It must be tired of chasing the train. Let’s give it a seat."
+        ]
+      },
+      "BA": {
+        "line": "I’ve been rowing for ages… How are we back at the zero in nine forty?",
+        "pose": "ask",
+        "replies": [
+          "(I draw another oar.) I’ll row on the other side.",
+          "(I draw two little cat ears on the zero.)"
+        ]
+      },
+      "BB": {
+        "line": "Why’s my flag hanging limp? Oh, there’s no wind on this page.",
+        "pose": "listen",
+        "replies": [
+          "(I blow on the little flag.)",
+          "(I draw three swirls of wind at the bow.)"
+        ]
+      },
+      "AAA": {
+        "line": "Got it! …Hey, you lured my tail back with a cloud that looks like a fish!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Oop, that’s my nose! I thought my tail was chasing the fish. When did I join in?",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "A little closer… Look, the two nose prints on the glass are touching.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "It sat down! See that little patch of shade across our knees?",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "One, two… We’re going straight! End of the page! Keep rowing, I’ll get another sheet!",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "Kitten Island! Let’s go around again. I haven’t drawn the whiskers yet.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Funny. The tail on the page didn’t move, but mine went straight up.",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "Can you erase that third gust? I’m about to lose my bangs!",
+        "pose": "surprise"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "駅を出たばっかりなのに、もうしっぽの先がそっちに。あの雲、魚に見えるんだって。",
+        "pose": "peek",
+        "replies": [
+          "（窓ガラスを指でなぞって、あの魚を描く）",
+          "席、替わろっか。好きなだけ見せてあげよう。"
+        ]
+      },
+      "B": {
+        "line": "いいね、時刻表から出発！ふたりとも乗ったよ。しっぽ、どこに置こう？",
+        "pose": "bounce",
+        "replies": [
+          "水につけたら、ちょうどオールになるよ。",
+          "（しっぽを船の先の小さな旗にする）"
+        ]
+      },
+      "AA": {
+        "line": "指がすいっと泳ぐたびに、しっぽが追いかけて……ちょっと、速いよ！",
+        "pose": "lean",
+        "replies": [
+          "（指先でゆっくりユーイのほうまで泳いで戻る）",
+          "（ガラスから指を離して、ぴたっと止める）"
+        ]
+      },
+      "AB": {
+        "line": "はい、交代。あれ？カーブを曲がったら、また雲がそっちに行っちゃった。",
+        "pose": "surprise",
+        "replies": [
+          "（窓の真ん中に少し寄る）一緒に見る？",
+          "ずっと電車を追いかけて疲れたよね。席を譲ろう。"
+        ]
+      },
+      "BA": {
+        "line": "ずっと漕いでるのに……また9時40分のゼロに戻ってきちゃったよ？",
+        "pose": "ask",
+        "replies": [
+          "（オールを一本描き足す）反対側は任せて。",
+          "（ゼロに猫耳をふたつ描き足す）"
+        ]
+      },
+      "BB": {
+        "line": "この旗、なんでしょんぼり垂れてるの？あ、紙の上、ちっとも風が吹いてないね。",
+        "pose": "listen",
+        "replies": [
+          "（紙の上の小さな旗に、ふっと息を吹きかける）",
+          "（船の先に、風をくるんと三本描く）"
+        ]
+      },
+      "AAA": {
+        "line": "つかまえた！……あれ、雲のお魚に釣られて、しっぽがこっちに戻ってきた。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "あ、鼻に当たった……追いかけてたのはしっぽなのに、なんで私まで？",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "もうちょっとこっち……ほら、窓についた鼻の跡、ふたつくっついたよ。",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "座ってくれたよ。ほら、ふたりのひざの上に、ちょこんと日陰ができてる。",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "いち、に、まっすぐ進んだ！あっ、紙の端だ。止まらないで、もう一枚つなぐね！",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "子猫島だ！もう一周しよ？まだおひげ、描いてあげてないの。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "おかしいな、紙のしっぽは動かないのに……私のがぴんって立っちゃった。",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "三本目、消してもらってもいい？私の前髪、飛んでっちゃうよー！",
+        "pose": "surprise"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "이제 막 출발했는데 꼬리 끝이 네 쪽에 있네. 저 구름이 물고기래.",
+        "pose": "peek",
+        "replies": [
+          "(손끝으로 유리창에 그 물고기를 따라 그린다)",
+          "우리 자리 바꿀까? 꼬리 실컷 보게."
+        ]
+      },
+      "B": {
+        "line": "좋아, 시간표에서 출발하자! 우리 둘은 탔는데… 꼬리는 어디다 두지?",
+        "pose": "bounce",
+        "replies": [
+          "물에 담가. 노로 쓰면 딱이네.",
+          "(꼬리를 뱃머리의 작은 깃발로 그린다)"
+        ]
+      },
+      "AA": {
+        "line": "네 손가락이 헤엄치는 대로 꼬리가 쫓아가… 살살 해!",
+        "pose": "lean",
+        "replies": [
+          "(천천히 유이 쪽 창으로 헤엄쳐 돌아간다)",
+          "(유리에서 손끝을 떼고 딱 멈춘다)"
+        ]
+      },
+      "AB": {
+        "line": "바꿨다! 어? 기차가 코너를 도니까 구름이 또 네 쪽으로 갔어.",
+        "pose": "surprise",
+        "replies": [
+          "(창 한가운데로 붙는다) 같이 볼까?",
+          "기차 쫓아오느라 힘들었나 봐. 자리 내주자."
+        ]
+      },
+      "BA": {
+        "line": "한참 저었는데… 왜 또 아홉 시 사십 분 끝에 있는 동그라미야?",
+        "pose": "ask",
+        "replies": [
+          "(노 하나를 더 그린다) 반대쪽은 내가 저을게.",
+          "(그 동그라미에 고양이 귀를 두 개 그린다)"
+        ]
+      },
+      "BB": {
+        "line": "깃발이 왜 이렇게 축 처졌지? 아, 종이엔 바람이 한 점도 없네.",
+        "pose": "listen",
+        "replies": [
+          "(종이 위 깃발에 입김을 분다)",
+          "(뱃머리에 구불구불한 바람 세 줄을 그린다)"
+        ]
+      },
+      "AAA": {
+        "line": "잡았다! …어? 구름 물고기로 내 꼬리를 이쪽까지 유인했네.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "앗, 코에 닿았어… 물고기는 꼬리가 쫓아갔는데 나는 왜 따라왔지?",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "조금만 더 가까이… 봐, 유리에 찍힌 코 자국 두 개가 붙었어.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "앉았다! 우리 무릎에 그늘이 요만큼 생긴 거 봐.",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "하나, 둘… 똑바로 간다! 앗, 종이 끝이야. 멈추지 마, 한 장 더 붙일게!",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "아깽이 섬이다! 한 바퀴 더 돌자. 아직 수염을 못 그렸어.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "이상하네. 종이에 그린 건 가만있는데… 내 꼬리가 쫑긋 섰어.",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "세 번째 바람만 지워 줄래? 앞머리까지 다 날아가겠어!",
+        "pose": "surprise"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "Только отъехали, а кончик хвоста уже на твоей половине! Говорит, вон то облако — рыбка.",
+        "pose": "peek",
+        "replies": [
+          "(Обвожу рыбку пальцем на стекле.)",
+          "Давай поменяемся местами. Пусть смотрит, сколько хочет."
+        ]
+      },
+      "B": {
+        "line": "Прямо по расписанию и поплывём! Мы с тобой уже в лодке. А где нарисовать хвост?",
+        "pose": "bounce",
+        "replies": [
+          "В воду, будет вместо весла.",
+          "(Рисую хвост флажком на носу лодки.)"
+        ]
+      },
+      "AA": {
+        "line": "Куда пальчик плывёт, туда и хвост за ним… Помедленнее!",
+        "pose": "lean",
+        "replies": [
+          "(Медленно плыву обратно на твою половину окна.)",
+          "(Отрываю палец от стекла и замираю.)"
+        ]
+      },
+      "AB": {
+        "line": "Вот, поменялись. Ой, за поворотом облако опять с твоей стороны!",
+        "pose": "surprise",
+        "replies": [
+          "(Подвигаюсь к середине окна.) Посмотрим вместе?",
+          "Наверное, устало бежать за поездом. Уступим ему место?"
+        ]
+      },
+      "BA": {
+        "line": "Гребу, гребу… Почему мы опять у нолика в «девять сорок»?",
+        "pose": "ask",
+        "replies": [
+          "(Дорисовываю весло.) С другой стороны гребу я.",
+          "(Пририсовываю нолику кошачьи ушки.)"
+        ]
+      },
+      "BB": {
+        "line": "Почему флажок повис? А, у нас же на бумаге ни ветерка.",
+        "pose": "listen",
+        "replies": [
+          "(Дую на нарисованный флажок.)",
+          "(Рисую три завитка ветра у носа лодки.)"
+        ]
+      },
+      "AAA": {
+        "line": "Поймала! …Ой, а ведь эта облачная рыбка выманила мой хвост обратно!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Ой, носом в стекло… За рыбкой же хвост гнался, я-то куда?",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "Ещё чуть-чуть поближе… Видишь, следы от наших носов на стекле соприкоснулись.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "Вот оно и село. Видишь тень у нас на коленях?",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "Раз, два… Теперь прямо! Ой, бумага кончается. Греби, я ещё листочек подложу!",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "Кошачий остров! Давай ещё кружок, я ему усы не успела дорисовать.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Странно… На бумаге хвост как висел, так и висит. А мой-то торчком!",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "А можно третий завиток стереть? У меня уже чёлку сдувает!",
+        "pose": "surprise"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "Apenas salimos y la punta de mi cola ya está de tu lado. Dice que esa nube parece un pez.",
+        "pose": "peek",
+        "replies": [
+          "(Trazo el pez con la punta del dedo en el cristal.)",
+          "Cambiemos de sitio. Que mire todo lo que quiera."
+        ]
+      },
+      "B": {
+        "line": "¡Sí! Zarpamos desde el horario de trenes. Ya estamos a bordo… ¿Dónde pongo la cola?",
+        "pose": "bounce",
+        "replies": [
+          "Métela en el agua y úsala de remo.",
+          "(Dibujo su cola como una banderita en la proa.)"
+        ]
+      },
+      "AA": {
+        "line": "Adonde nada tu dedo, allá va mi cola detrás… ¡Más despacio!",
+        "pose": "lean",
+        "replies": [
+          "(Hago nadar al pez de vuelta a su mitad de la ventana.)",
+          "(Separo el dedo del cristal y lo dejo quieto en el aire.)"
+        ]
+      },
+      "AB": {
+        "line": "Listo, ya cambiamos. ¿Eh? Dimos una curva y la nube volvió a tu lado.",
+        "pose": "surprise",
+        "replies": [
+          "(Me acerco al centro de la ventana.) ¿La vemos desde aquí?",
+          "Se habrá cansado de seguir al tren. Hay que hacerle sitio."
+        ]
+      },
+      "BA": {
+        "line": "Llevo un buen rato remando… ¿Cómo volvimos al cero de las nueve cuarenta?",
+        "pose": "ask",
+        "replies": [
+          "(Dibujo otro remo.) Yo remo del otro lado.",
+          "(Le dibujo dos orejitas de gato al cero.)"
+        ]
+      },
+      "BB": {
+        "line": "¿Por qué cuelga así la banderita? Ah, claro, en el papel no corre nada de aire.",
+        "pose": "listen",
+        "replies": [
+          "(Soplo sobre la banderita de papel.)",
+          "(Dibujo tres rayitas curvas de viento en la proa.)"
+        ]
+      },
+      "AAA": {
+        "line": "¡Lo atrapó!… Mira qué truco, me trajiste la cola de vuelta con un pez hecho de nubes.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "¡Ay, mi nariz!… Si la que perseguía al pez era mi cola, ¿cómo acabé yo aquí?",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "Un poquito más cerca… Mira, se juntaron las dos marquitas de nariz en el cristal.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "Ya se sentó. Mira ese pedacito de sombra en nuestras rodillas.",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "Una, dos… ¡Ya vamos en línea recta! Se acaba el papel. ¡Tú sigue, que yo pego otra hoja!",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "¡La isla del gatito! Demos otra vuelta, que aún no le dibujo los bigotes.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Qué raro, la cola del dibujo ni se movió… pero la mía se paró de punta.",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "¿Puedes borrar la tercera rayita? ¡Casi me quedo sin flequillo!",
+        "pose": "surprise"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Mal saímos da estação e a cauda já invadiu sua metade. Ela jura que aquela nuvem é um peixe.",
+        "pose": "peek",
+        "replies": [
+          "(Contorno o peixe no vidro com a ponta do dedo.)",
+          "Troca de lugar comigo. Deixa ela olhar à vontade."
+        ]
+      },
+      "B": {
+        "line": "Bora! A tabela de horários é o nosso cais. Já estamos no barco. Onde vai a cauda?",
+        "pose": "bounce",
+        "replies": [
+          "Na água. Já serve de remo!",
+          "(Desenho sua cauda como uma bandeirinha na proa.)"
+        ]
+      },
+      "AA": {
+        "line": "Pra onde seu dedo nada, minha cauda vai atrás… Mais devagar!",
+        "pose": "lean",
+        "replies": [
+          "(Nado de volta pra sua metade da janela, bem devagar.)",
+          "(Tiro o dedo do vidro e paro de repente.)"
+        ]
+      },
+      "AB": {
+        "line": "Pronto, troquei. Ué, foi só o trem fazer uma curva que a nuvem voltou pro seu lado.",
+        "pose": "surprise",
+        "replies": [
+          "(Chego pro meio da janela.) Vem olhar comigo?",
+          "Cansou de correr atrás do trem. Dá um lugar pra ela."
+        ]
+      },
+      "BA": {
+        "line": "Já remei tanto… Como é que eu voltei pro zero das nove e quarenta?",
+        "pose": "ask",
+        "replies": [
+          "(Desenho outro remo.) Eu remo do outro lado.",
+          "(Desenho duas orelhinhas de gato no zero.)"
+        ]
+      },
+      "BB": {
+        "line": "Por que a bandeirinha tá caída? Ah, não tem nem uma brisa nesse papel.",
+        "pose": "listen",
+        "replies": [
+          "(Dou um sopro na bandeirinha desenhada.)",
+          "(Desenho três curvas de vento na proa.)"
+        ]
+      },
+      "AAA": {
+        "line": "Peguei!… Ih, com um peixe de nuvem você trouxe minha cauda de volta.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Ai, bem no nariz… Era a cauda que tava atrás do peixe. Como é que eu vim parar aqui?",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "Mais pertinho… Olha, as duas marquinhas de nariz no vidro se encostaram.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "Ela sentou! Tá vendo aquele pedacinho de sombra no nosso colo?",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "Um, dois… Agora vai reto! Ih, acabou o papel! Não para, vou emendar outra folha.",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "Ilha do Gatinho! Mais uma volta, ainda nem desenhei os bigodes.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Engraçado, a cauda no papel nem se mexeu… mas a minha aqui levantou.",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "Dá pra apagar a terceira rajada? Minha franja já tá quase voando!",
+        "pose": "surprise"
+      }
+    }
+  }
+}

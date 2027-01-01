@@ -1,0 +1,27 @@
+{
+  "sample": "Xiaoman",
+  "profile": "Práctica",
+  "exercise": "Firma la foto",
+  "trip": {
+    "title": "¡Vamos al mar!",
+    "headings": [
+      "Plan",
+      "Lugar",
+      "Hora"
+    ],
+    "rows": [
+      [
+        "Sale el tren",
+        "Estación Sur\nAndén 3"
+      ],
+      [
+        "Paseo costero",
+        "Muelle pesquero"
+      ],
+      [
+        "Puesta de sol",
+        "Faro blanco"
+      ]
+    ]
+  }
+}

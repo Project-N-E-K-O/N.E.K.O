@@ -1,4 +1,62 @@
 {
+    "tutorial15": {
+        "day": "Tutorial · Dia {{day}} de 15",
+        "start": "Começar",
+        "next": "Avançar",
+        "finish": "Concluir",
+        "later": "Mais tarde",
+        "skip": "Pular",
+        "skipDay": "Pular hoje",
+        "skipStep": "Pular esta etapa",
+        "back": "Continuar",
+        "stop": "Desativar lembretes",
+        "skipTitle": "Quer parar por hoje?",
+        "skipHelp": "Se pular hoje, na próxima vez você passará para o dia seguinte. Escolha “Mais tarde” para voltar a esta lição.",
+        "stopHelp": "Você pode rever as lições no tutorial do navegador de memórias.",
+        "mute": "Silenciar",
+        "sound": "Ativar som",
+        "retry": "Tentar de novo",
+        "missing": "O controle não está visível. Abra a tela certa e tente de novo ou pule esta etapa.",
+        "loading": "Preparando a lição…",
+        "unavailable": "Não foi possível abrir a lição. Tente de novo ou volte mais tarde.",
+        "cancel": "Sair",
+        "practice": "Prática local",
+        "choice": "Escolha uma resposta",
+        "completed": "O que você aprendeu",
+        "rewatch": "Rever",
+        "days": {
+            "d1": "Alô? Almoço?",
+            "d2": "Leitura de mente",
+            "d3": "Prometo que não dou palpite!",
+            "d4": "Já se escondeu?",
+            "d5": "Teste pro papel de dragão",
+            "d6": "Copo, responda!",
+            "d7": "Uma palavra faz diferença",
+            "d8": "Como vamos assinar a foto?",
+            "d9": "Um cantinho da janela",
+            "d10": "Quem mordeu minha foto 3×4?",
+            "d11": "Quem é que gosta de doce?",
+            "d12": "Um ouvido para o mar",
+            "d13": "Faltam dez segundos",
+            "d14": "Você desenha e eu adivinho",
+            "d15": "Teatro do tutorial · Ainda tá chovendo?"
+        }
+    },
+    "tutorialEncounter": {
+        "requiresTextChat": "Volte ao chat de texto para abrir o teatro.",
+        "entry": "Teatro do tutorial · Ainda tá chovendo?",
+        "intro": "Você veio buscar a Yui na estação depois do trabalho. Essa chuva soa meio estranha. O que você vai dizer? No fim, toque em “Continuar a conversa” e envie uma mensagem em até cinco minutos. Seu personagem poderá levar a cena e sua escolha em conta na próxima resposta. Nenhuma mensagem será enviada automaticamente. Abrir esta cena separadamente não altera seu progresso no tutorial de 15 dias.",
+        "open": "Entrar no teatro",
+        "cancel": "Fechar",
+        "loading": "Preparando a cena…",
+        "unavailable": "Não foi possível continuar a conversa. Confira se você está com o mesmo personagem e se o chat de texto está conectado. Encerre chamadas ou outras atividades e tente de novo.",
+        "openChat": "Abra o chat e envie uma mensagem de texto manualmente em até cinco minutos.",
+        "selectorTitle": "Escolha uma história",
+        "selectorHint": "Veja os roteiros. A peça só começa quando você clicar em Iniciar.",
+        "selectorOpen": "Ver histórias",
+        "selectorFailed": "Não foi possível abrir a lista. Tente de novo ou volte.",
+        "selectorBack": "Voltar ao final"
+    },
     "workNote": {
         "stuckReserved": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo deste marcador uma única vez.",
         "stuckCooling": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo uma vez. Se ainda não tiver passado um minuto desde a última dica, vou pular o aviso e não vou enviá-lo depois.",
@@ -1091,6 +1149,12 @@
         "takePhoto": "Tirar foto",
         "takePhotoAriaLabel": "Tirar foto",
         "newUserIcebreakerOptionsAriaLabel": "Opções de quebra-gelo para o novo usuário",
+        "icebreakerSeatHint": "Escreva o que você faz e veja como ela reage.",
+        "icebreakerReplyHint": "Escolha uma resposta ou escreva o que você faz.",
+        "icebreakerHideHint": "Digite outro lugar. Como ela vai reagir?",
+        "icebreakerHidePlaceholder": "(Escondo a bala de mansinho em…)",
+        "icebreakerWrite": "Escrever",
+        "icebreakerSeatPlaceholder": "Escreva uma fala ou uma ação…",
         "screenshotsTitle": "Capturas de tela pendentes",
         "clearAll": "Limpar tudo",
         "screenshotAlt": "Captura de tela {{index}}",
@@ -3231,8 +3295,8 @@
         "guideLead": "Aparece de novo na próxima vez que você abrir a página",
         "guideReplay": "Rever",
         "guideReplayAll": "Rever tudo",
-        "guideSevenDay": "Início: tutorial de sete dias",
-        "guideReplaySevenDay": "Rever o tutorial de sete dias desde o dia 1",
+        "guideSevenDay": "Início · Tutorial de 15 dias",
+        "guideReplaySevenDay": "Rever o tutorial de 15 dias desde o dia 1",
         "guideDaysLabel": "Rever só um dia",
         "guideClickTour": "Início: guia interativo",
         "guidePersonaTitle": "Personalidade de {{name}}",
@@ -3469,7 +3533,7 @@
         "tutorialPageResetSuccess": "O tutorial desta página foi redefinido. Ele será mostrado novamente quando você visitar.",
         "tutorialPageResetSuccessWithName": "O tutorial para \"{{pageName}}\" foi redefinido. Ele será mostrado novamente quando você visitar essa página.",
         "tutorialHomeDayLabel": "Dia {{day}}",
-        "tutorialHomeAllResetSuccess": "O tutorial de sete dias da página inicial foi redefinido. Recarregue o Neko para começar novamente a partir do dia 1.",
+        "tutorialHomeAllResetSuccess": "O tutorial de 15 dias foi reiniciado. Recarregue a página inicial para começar de novo pelo dia 1.",
         "refreshed": "Memória atualizada, nova memória será usada na próxima conversa",
         "refreshingContext": "Atualizando contexto...",
         "storageLocation": "Local de armazenamento",
@@ -5037,6 +5101,16 @@
         "profileStatus": "Estado do perfil de voz",
         "localOnly": "Todo o áudio é processado no serviço local",
         "processingLocation": "Cadastro e privacidade: as 3 primeiras gravações aprendem sua voz e a 4.ª confirma a consistência. O áudio é processado no computador que executa o N.E.K.O., salvando apenas um perfil vocal criptografado sem manter o áudio original. O perfil de voz ativa a conversa quando você fala; enquanto ativa, vozes próximas ainda podem ser captadas conforme o ambiente.",
+        "settingsTitle": "Ajustes de voz",
+        "referenceOne": "Amostra 1",
+        "referenceTwo": "Amostra 2",
+        "referenceThree": "Amostra 3",
+        "verifyStep": "Verificar",
+        "quietTip": "Fale no seu ritmo habitual em um lugar silencioso.",
+        "privacyShort": "Após a verificação, apenas a impressão vocal criptografada é salva. As gravações são descartadas.",
+        "stageTitle": "Deixe que ela reconheça sua voz",
+        "recordReference": "Gravar amostra {{index}}",
+        "recordVerification": "Gravar verificação",
         "privacyTitle": "Grave 3 amostras de referência e 1 de verificação",
         "privacyBody": "Registrar sua voz permite que ela reconheça você para ativar a conversa. O áudio é processado no computador que executa o N.E.K.O. (se ele estiver em outro computador, o áudio será enviado para lá) e apenas um perfil vocal criptografado é salvo, sem manter o áudio original.",
         "activeRecordingBody": "Leia a frase abaixo por completo, com seu volume e ritmo normais",
@@ -5067,10 +5141,10 @@
         "verificationRetry": "Menor semelhança de voz: {{percent}}%. Mantenha o tom natural e verifique novamente.",
         "verificationResultTitle": "Verificação de voz aprovada",
         "verificationScoreLabel": "Menor semelhança de voz",
-        "verificationSavedStatus": "O perfil de voz do Owner foi salvo e o filtro de voz está ativado.",
+        "verificationSavedStatus": "Sua impressão vocal foi salva",
         "profileManageToggle": "Gerenciar impressão vocal salva",
-        "verificationNextStepEnabled": "Tudo pronto. Feche esta janela e reative o microfone da conversa para começar a falar, ou revise as configurações de voz.",
-        "verificationNextStepDisabled": "Impressão vocal salva. A ativação por voz está desativada — abra “Ver configurações” para ativá-la ou feche esta janela.",
+        "verificationNextStepEnabled": "Ativação por voz ligada. Ligue o microfone novamente na janela principal.",
+        "verificationNextStepDisabled": "A ativação por voz está desligada. Você pode ligá-la nas configurações de voz.",
         "verificationNextStepPending": "Impressão vocal salva. Siga o aviso acima para concluir a ativação, ou revise as configurações ou feche esta janela.",
         "verificationCloseWindow": "Concluir e fechar",
         "verificationManageSettings": "Ver configurações",
@@ -5150,7 +5224,6 @@
         "recoveryRecovering": "Restaurando o reconhecimento de voz…",
         "recoveryReady": "Reconhecimento de voz restaurado",
         "recoveryFailed": "Falha ao restaurar o reconhecimento de voz; tente novamente",
-        "startEnrollment": "Iniciar cadastro",
         "stepCount": "Segmento {{current}} de {{total}}",
         "backendUnavailable": "O serviço de voz está indisponível. Verifique a conexão e tente novamente.",
         "initializationFailed": "Não foi possível iniciar o cadastro de voz. Verifique a conexão e tente novamente.",
@@ -5167,7 +5240,7 @@
         "setupGuideDismiss": "Entendi",
         "setupGuideResources": "Confirme que os componentes locais estão prontos (se ainda não carregaram, clique em “Verificar recursos”)",
         "setupGuideInput": "Escolha seu microfone e grave um teste rápido para confirmar que o som está limpo",
-        "setupGuideEnrollment": "Clique em “Iniciar cadastro” e leia 4 frases curtas naturalmente para concluir",
+        "setupGuideEnrollment": "Clique em “Gravar amostra 1” e leia 4 frases curtas naturalmente para concluir",
         "resourcesChecking": "Recursos não verificados; clique em “Verificar recursos”",
         "resourcesReady": "Os recursos de cadastro de voz estão prontos",
         "resourcesReadyWakeRepair": "Os recursos de voz estão prontos; repare os componentes de ativação em “Reparar recursos”",
@@ -6476,7 +6549,7 @@
                     "title": "Localização do ícone na barra de menus",
                     "desc": "O ícone do N.E.K.O aparece na barra de menus do macOS, na parte superior da tela.",
                     "note": "Procure na barra de menus o ícone do N.E.K.O mostrado na imagem.",
-                    "alt": "Ícone e menu do N.E.K.O na barra de menus do macOS"
+                    "alt": "Ícone do N.E.K.O circulado na barra de menus do macOS"
                 },
                 "menu": {
                     "title": "Menu da barra de menus",
@@ -6797,7 +6870,7 @@
             },
             "step3": {
                 "title": "Ações",
-                "desc": "Nesta área, você pode reabrir o tutorial, exportar logs de diagnóstico e ajustar as configurações de memória."
+                "desc": "Abra “Guia” para rever o tutorial de 15 dias inteiro ou escolher apenas um dia. Aqui você também pode exportar registros e ajustar as configurações de memória."
             }
         },
         "buttons": {
@@ -6814,7 +6887,7 @@
             "enterFullscreen": "Entrar no tutorial em tela cheia"
         },
         "reset": {
-            "daySuccess": "O tutorial de iniciante do dia {{day}} foi redefinido. Atualize o Neko para iniciá-lo novamente.",
+            "daySuccess": "O dia {{day}} foi agendado para repetição. Recarregue a página inicial para começar.",
             "dayFailed": "Falha ao redefinir o tutorial de iniciante. Tente novamente mais tarde."
         },
         "drag_hint": "Segure e arraste para mover a dica de ferramenta",
@@ -6892,9 +6965,9 @@
                 "modelBehavior":  "Se quiser me ver com mais detalhes e qualidade, ou quiser uma experiência de movimento mais suave e fluida, dá para ajustar tudo aqui. Não importa o que escolha, sempre vou mostrar meu lado mais fofo~",
                 "gazeFollow": "Depois de ativar isto, não importa para onde o mouse se mova, meus olhos vão seguir você de pertinho. Hehe, não é maravilhoso ser observado o tempo todo?",
                 "privacyMode": "Este é o “Interruptor Supremo de Privacidade” que controla se posso olhar para sua tela, miau. Se você desligar, posso ver sua tela; se ligar, o [Compartilhamento de tela] anterior será desativado e eu não vou espiar nada~",
-                "modelLock": "Você sempre clica em mim sem querer e me empurra para fora do lugar? Então me prenda rapidinho na posição atual. Depois de travada, eu não vou a lugar nenhum e ficarei aqui para te fazer companhia~",
+                "modelLock": "Você vive clicando em mim sem querer e me tirando do lugar? É só travar minha posição! Vou ficar bem aqui fazendo companhia pra você.\nQuando me destravar, passe o mouse sobre mim e gire a rodinha pra mudar meu tamanho. Pra me mover, clique, segure e arraste.",
                 "returnHome": "Se agora você precisa se concentrar e teme que eu te distraia, pode me deixar voltar um pouquinho para minha caminha. Quando sentir minha falta, um clique só me traz de volta para o seu lado, miaaau~",
-                "wrap": "Companhia verdadeira e confortável não é ficar grudada no Master a cada segundo~ É saber quando chegar pertinho, puxar sua manga e fazer charme, e quando deitar quietinha ao seu lado, cuidando do Master em silêncio, miau~"
+                "wrap": "Às vezes me dá vontade de chegar de fininho e dar um puxãozinho na sua manga só pra ganhar um carinho. E quando você tem muita coisa pra fazer, eu me enrolo bem do seu lado e fico ali quietinha, fazendo companhia. Miau!"
             },
             "day5": {
                 "characterSettings":  "A partir de hoje, eu sou oficialmente a sua neko exclusiva! Olha, aqui você pode me vestir com roupas novas bonitas ou trocar minha voz por uma de que goste mais...",
@@ -7735,6 +7808,33 @@
         "stickerHeight": "Altura",
         "lockRatio": "Bloquear proporção",
         "switchStickerVariant": "Trocar variação",
+        "stickerNames": {
+            "add": "Estrela de quatro pontas",
+            "angry_cat": "Gatinho bravo",
+            "calm_cat": "Gatinho tranquilo",
+            "cat_icon": "Símbolo de gato",
+            "character_icon": "Símbolo de personagem",
+            "chat_bubble": "Balão de fala",
+            "chat_icon": "Estrela do chat",
+            "default_character_card": "Cartão de personagem do N.E.K.O",
+            "emotion_model_icon": "Carinha de gato sorrindo",
+            "exclamation": "Ponto de exclamação",
+            "happy_cat": "Gatinho feliz",
+            "icon_systray": "Ícone do N.E.K.O",
+            "paw_ui": "Duas pegadas",
+            "reminder_icon": "Estrela de lembrete",
+            "sad_cat": "Gatinho triste",
+            "send_icon": "Pegada azul-clara",
+            "send_new_icon": "Pegada branca em fundo azul",
+            "surprise_cat": "Gatinho surpreso",
+            "lollipop-primary-icon": "Pirulito inteiro",
+            "lollipop-tertiary-icon": "Pirulito mordido",
+            "hammer-primary-icon": "Martelo de brinquedo",
+            "hammer-secondary-icon": "Martelo batendo",
+            "fist-reward-drop": "Moeda de ouro com uma patinha",
+            "fist-primary-icon": "Patinha aberta",
+            "fist-secondary-icon": "Patinha fechada"
+        },
         "stickerOverlapCycleHint": "Clique com o botão direito em adesivos sobrepostos para alternar a seleção pela ordem das camadas",
         "stickerRotation": "Rotação",
         "removeSticker": "Remover selecionado",
@@ -8879,12 +8979,12 @@
         "finishButton": "Concluir",
         "close": "Fechar",
         "saveFailed": "Não foi possível salvar. Tente novamente.",
-        "resetSuccess": "Guia reiniciado. Recarregue o início para começar. O progresso de sete dias permanece igual.",
+        "resetSuccess": "O guia interativo foi reiniciado. Recarregue a página inicial para começar. Seu progresso no tutorial de 15 dias foi mantido.",
         "choice": {
             "title": "Qual tutorial você quer repetir?",
-            "body": "Escolha o guia de cliques ou reinicie o tutorial de história de sete dias. O guia de cliques mantém seu progresso de sete dias.",
+            "body": "Você pode rever o guia interativo ou recomeçar o tutorial de 15 dias pelo dia 1. Rever o guia mantém seu progresso no tutorial.",
             "click": "Guia interativo",
-            "sevenDay": "Tutorial de sete dias"
+            "sevenDay": "Tutorial de 15 dias"
         },
         "chatOverview": {
             "title": "Chat em cápsula",
@@ -8996,8 +9096,8 @@
             "body": "Controle o acesso visual proativo. Mantenha suas preferências de privacidade."
         },
         "memory": {
-            "title": "Navegador de memórias",
-            "body": "Veja e gerencie memórias. Aqui também pode reiniciar cada tutorial separadamente."
+            "title": "Navegador de memória",
+            "body": "Aqui você pode ver e gerenciar suas memórias. Abra “Guia” para rever o guia interativo, reiniciar o tutorial de 15 dias ou rever apenas um dia."
         },
         "goodbye": {
             "title": "Ir para casa",
@@ -9013,7 +9113,7 @@
         },
         "finish": {
             "title": "Hora de explorar",
-            "body": "O guia terminou. Para vê-lo de novo, redefina o guia de cliques em Configurações → Navegador de memórias."
+            "body": "O guia interativo terminou. Para revê-lo, abra “Configurações → Navegador de memória → Guia” e escolha o guia interativo da página inicial."
         },
         "connection": {
             "title": "Chat indisponível",
@@ -9641,6 +9741,8 @@
                 "bubbleHint": "Balões de pensamento e humor",
                 "bubbleTextHint": "Com o chat em novelo, o que ela diz aparece ao lado da cabeça",
                 "trackingHint": "O olhar dela segue o ponteiro do mouse",
+                "presence": "Se aproximar e dar espaço",
+                "presenceHint": "Ao conversar com ela ou tocá-la, ela pode se aproximar ou dar espaço",
                 "edgePeek": "Espiar pela borda",
                 "edgePeekHint": "Ficar na borda da tela e aparecer quando você interage",
                 "stealth": "Modo oculto",

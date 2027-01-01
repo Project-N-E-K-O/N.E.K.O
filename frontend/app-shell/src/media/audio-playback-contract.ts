@@ -78,6 +78,8 @@ export interface PlaybackState {
     lipSyncActive: boolean;
     proactiveChatEnabled: boolean;
     socket: WebSocket | null;
+    lanlan_name?: string;
+    isSwitchingCatgirl?: boolean;
     animationFrameId: number | null;
     scheduleAudioChunksTimer: ReturnType<typeof setTimeout> | null;
     scheduleAudioChunksRunning: boolean;
@@ -207,7 +209,7 @@ export type LegacyManagers = Record<`${AvatarKind}Manager`, AvatarManager | unde
 
 interface PlaybackGlobals {
     clearAudioQueue(): Promise<void>;
-    clearAudioQueueWithoutDecoderReset(): void;
+    clearAudioQueueWithoutDecoderReset(icebreakerRequestId?: string): void;
     initializeGlobalAnalyser(): void;
     startLipSync(model: MouthModel, analyser: AnalyserNode | null, turnId?: InputId): object | null;
     stopLipSync(model?: MouthModel, owner?: object): boolean;
@@ -233,6 +235,7 @@ export interface AudioPlayback extends PlaybackGlobals {
     openAssistantVoiceTap(): Promise<{ stream: MediaStream; close(): void } | null>;
     playExternalVoiceTrack(track: MediaStreamTrack): Promise<{ stop(): void } | null>;
     normalizeAssistantPlaybackGain(value: unknown): number;
+    expectIcebreakerSpeech(signal: AbortSignal, requestId?: string): (speechId: string | null) => void;
     rememberAssistantAudioSpeechTurn(speechId: InputId, turnId: InputId, audioDoneTimeoutMs?: number): void;
     noteAssistantAudioStreamClosed(speechId: InputId): boolean;
     pendingAudioCountForSpeech(speechId: InputId): number;

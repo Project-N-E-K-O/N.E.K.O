@@ -164,6 +164,8 @@
         });
     }
     async function start({ startup = false } = {}) {
+        // The independent chat can receive runChat above. Only home owns progress.
+        if (isChat || !stateApi) return false;
         if (active || root.isInTutorial || root.universalTutorialManager?.isTutorialRunning) {
             root.universalTutorialManager?.setHomeTutorialPending(false);
             return false;
@@ -240,7 +242,7 @@
         try {
             const state = await stateApi.ready();
             // Only an explicit reactivation from the memory browser starts the click guide.
-            // New and legacy unset states always continue the original seven-day flow.
+            // New and legacy unset states continue the daily home tutorial.
             if (!state || state.choice !== 'click') return false;
             await root.NekoSevenDayTutorialState?.ready?.();
             if (stateApi.isSevenDayOverride?.(root.NekoSevenDayTutorialState?.loadState())) return false;

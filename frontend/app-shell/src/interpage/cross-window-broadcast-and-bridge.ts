@@ -835,7 +835,9 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         batch.forEach(function (action) {
             try {
                 if (action.type === 'append' && action.message) {
-                    shouldOpenHost = true;
+                    // Story turns share normal chat history across renderers. Receiving
+                    // one must never reopen the chat or unhide the other renderer.
+                    if (!action.message.icebreaker?.storySessionId) shouldOpenHost = true;
                     let appendResult: any;
                     try {
                         appendResult = host.appendMessage!(action.message);
@@ -868,9 +870,12 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                     });
                 } else if (action.type === 'set_prompt' && action.prompt && typeof host.setIcebreakerChoicePrompt === 'function') {
                     host.setIcebreakerChoicePrompt(action.prompt);
-                    shouldOpenHost = true;
+                    if (!action.prompt.story && !String(action.prompt.sessionId).startsWith('icebreaker-yui15-')) {
+                        shouldOpenHost = true;
+                    }
                 } else if (action.type === 'clear_prompt' && action.sessionId && typeof host.clearIcebreakerChoicePrompt === 'function') {
-                    host.clearIcebreakerChoicePrompt(action.sessionId);
+                    if (action.retryRequestId) host.clearIcebreakerChoicePrompt(action.sessionId, { retryRequestId: action.retryRequestId });
+                    else host.clearIcebreakerChoicePrompt(action.sessionId);
                 } else if (
                     action.type === 'clear_prompt_source'
                     && action.source === 'new_user_icebreaker'
@@ -904,6 +909,11 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
 
     function appendIcebreakerChatMessage(message: Record<string, any>): void {
         if (!rt.isStandaloneChatPage()) return;
+        // Register the recording as soon as its complete message arrives.
+        // Waiting for the mounted chat history could miss a short first cue.
+        if (message?.role === 'assistant' && message.icebreaker?.seatSessionId) {
+            window.dispatchEvent(new CustomEvent('neko:yui15-seat-caption', { detail: { message } }));
+        }
         queueIcebreakerBridgeAction({ type: 'append', message: message });
     }
 
@@ -912,9 +922,12 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         queueIcebreakerBridgeAction({ type: 'set_prompt', prompt: prompt });
     }
 
-    function clearIcebreakerChoicePromptFromBroadcast(sessionId: unknown): void {
+    function clearIcebreakerChoicePromptFromBroadcast(sessionId: unknown, retryRequestId?: unknown): void {
         if (!rt.isStandaloneChatPage()) return;
-        queueIcebreakerBridgeAction({ type: 'clear_prompt', sessionId: String(sessionId || '') });
+        queueIcebreakerBridgeAction({
+            type: 'clear_prompt', sessionId: String(sessionId || ''),
+            retryRequestId: typeof retryRequestId === 'string' ? retryRequestId : undefined
+        });
     }
 
     function clearIcebreakerChoicePromptSourceFromBroadcast(source: unknown, reason: unknown): void {
@@ -953,12 +966,26 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (!line) return;
         const turnId = String(message.turnId || message.id || ('icebreaker-turn-' + Date.now()));
         try {
-            window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-                detail: {
-                    turnId: turnId,
-                    source: 'new_user_icebreaker'
-                }
-            }));
+            // Match the pet window. A local seat clip owns its performance without
+            // creating a second assistant lifecycle in the standalone chat.
+            const meta = message.icebreaker;
+            // Story lines already have a readable heading. A second compact
+            // caption can outlive the panel and replay an earlier question.
+            if (meta?.storySessionId) return;
+            const clip = meta?.seatClip;
+            const recordedSeat = Number.isInteger(clip) && clip >= 1601 && clip <= 1606
+                && meta.source === 'new_user_icebreaker' && meta.day === '1'
+                && meta.nodeId === 'seat-' + clip && meta.voiceKey === '0-' + clip;
+            if (recordedSeat && typeof meta.seatSessionId === 'string' &&
+                meta.seatSessionId.startsWith('icebreaker-day1-candy-')) return;
+            if (!recordedSeat) {
+                window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
+                    detail: {
+                        turnId: turnId,
+                        source: 'new_user_icebreaker'
+                    }
+                }));
+            }
             window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
                 detail: {
                     turnId: turnId,
@@ -1086,12 +1113,12 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 appendIcebreakerChatMessage(data.message);
                 return true;
             case 'icebreaker_set_choice_prompt':
-                if (rt.isDuplicateMessage(data.action, data.timestamp)) return true;
+                if (rt.isDuplicateMessage(data.action, data.timestamp, data.prompt?.story?.turn)) return true;
                 setIcebreakerChoicePromptFromBroadcast(data.prompt);
                 return true;
             case 'icebreaker_clear_choice_prompt':
                 if (rt.isDuplicateMessage(data.action, data.timestamp)) return true;
-                clearIcebreakerChoicePromptFromBroadcast(data.sessionId);
+                clearIcebreakerChoicePromptFromBroadcast(data.sessionId, data.retryRequestId);
                 return true;
             case 'icebreaker_clear_choice_prompt_source':
                 if (rt.isDuplicateMessage(data.action, data.timestamp)) return true;
@@ -1102,7 +1129,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 dispatchIcebreakerGalgameHandoffFromBroadcast(data.detail || data);
                 return true;
             case 'icebreaker_choice_selected':
-                if (rt.isDuplicateMessage(data.action, data.timestamp)) return true;
+                if (rt.isDuplicateMessage(data.action, data.timestamp, data.detail?.storyTurn ?? data.storyTurn)) return true;
                 if (!rt.isStandaloneChatPage()) {
                     window.dispatchEvent(new CustomEvent('neko:icebreaker-choice-selected', {
                         detail: data.detail || data
@@ -1110,7 +1137,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 }
                 return true;
             case 'icebreaker_free_text_submitted':
-                if (rt.isDuplicateMessage(data.action, data.timestamp)) return true;
+                if (rt.isDuplicateMessage(data.action, data.timestamp, data.detail?.storyTurn ?? data.storyTurn)) return true;
                 if (!rt.isStandaloneChatPage()) {
                     window.dispatchEvent(new CustomEvent('neko:icebreaker-free-text-submitted', {
                         detail: data.detail || data

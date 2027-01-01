@@ -1,0 +1,23 @@
+{
+  "title": "Faltam dez segundos",
+  "intro": "São 17:59. Ela manda duas mensagens seguidas.\nVocê quer guardar esse momento.\nDuas mensagens de exemplo. Só vamos ver a prévia, sem baixar nem enviar nada.",
+  "outro": "Toque em “＋” na barra do chat e escolha “Exportar”. Marque as mensagens e toque de novo em “Exportar”. Confira a prévia e salve em PNG.",
+  "steps": {
+    "export": [
+      "Escolha “Exportar” no topo do chat ou em “＋”",
+      "Toque em “Selecionar tudo” e depois em “Exportar” na barra de seleção. Só vamos ver a prévia."
+    ],
+    "miss": [
+      "Desta vez vamos pular a prévia",
+      "Eu nem tava esperando você sair do trabalho.\nFaltam dez segundinhos."
+    ],
+    "choice": [
+      "Qual das duas você quer guardar?",
+      "Ela não tirava os olhos do relógio."
+    ]
+  },
+  "labels": {
+    "both": "Nem pensar. Quero as duas frases.",
+    "count": "Também estou contando."
+  }
+}

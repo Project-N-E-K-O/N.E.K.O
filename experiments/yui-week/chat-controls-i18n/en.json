@@ -1,0 +1,12 @@
+{
+  "user": "You",
+  "draft": "Hey?",
+  "greeting": "Hey? It’s Lin Youyi!",
+  "mind": "Pet my head and I can read your mind.",
+  "guess": "Don’t tell me. Let me guess!",
+  "title": "Compact chat · Practice",
+  "missingQuestion": "This icebreaker needs a question.",
+  "missingChoices": "Please provide two choices for this exercise.",
+  "loadFailed": "The chat window didn’t load.",
+  "notReady": "The chat bar isn’t ready."
+}

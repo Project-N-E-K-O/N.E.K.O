@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
 const METHODS_SOURCE = readAvatarPartSource('methods-buttons.js');
+const progress = require('../../static/tutorial/core/seven-day-state.js');
 
 function loadSocialUnlock(options = {}) {
     const storage = new Map();
@@ -37,7 +38,7 @@ function loadSocialUnlock(options = {}) {
     };
     if (options.withTutorialState) {
         window.NekoSevenDayTutorialState = {
-            ROUND_COUNT: 7,
+            ROUND_COUNT: 15,
             loadState() { return tutorialState; },
             ready() {
                 if (options.authoritativeTutorialState) {
@@ -138,6 +139,60 @@ test('existing users migrated by the seven-day tutorial skip charging immediatel
     assert.equal(unlockEvents[1].detail.existingUser, false);
 });
 
+test('stopping on first launch keeps the three-day countdown across a reload and replay', () => {
+    const values = new Map();
+    const storage = {
+        getItem: key => values.get(key) ?? null,
+        setItem: (key, value) => values.set(key, value)
+    };
+    const options = { storage, today: '2026-01-01', reservationId: 'first' };
+    progress.markAutoStartReservation(1, options);
+    assert.equal(progress.rollbackAutoStartReservation(1, { ...options, stopAuto: true }), true);
+    const stopped = progress.loadState(options);
+    assert.equal(stopped.autoStopped, true);
+    const social = loadSocialUnlock({ withTutorialState: true, tutorialState: stopped });
+    assert.equal(social.api.getStatus(new Date(2026, 0, 1, 12)).remainingDays, 3);
+    assert.equal(social.dispatchedEvents.at(-1).detail.existingUser, false);
+    progress.requestReplay(4, options);
+    social.setTutorialState(progress.loadState(options));
+    assert.equal(social.api.getStatus(new Date(2026, 0, 3, 23, 59)).unlocked, false);
+    assert.equal(social.storage.get('neko.social.unlock.v1'), '2026-01-01');
+    assert.equal(social.api.getStatus(new Date(2026, 0, 4, 0)).unlocked, true);
+});
+
+test('a migrated user keeps the social entry after replaying a new day', () => {
+    const { api, storage, dispatchedEvents } = loadSocialUnlock({
+        withTutorialState: true,
+        tutorialState: {
+            ...progress.normalizeState({}, {
+                today: '2026-01-01',
+                storage: { getItem: key => key === 'neko_tutorial_home_yui_v1' ? 'true' : null }
+            }),
+            manualResetRound: 15
+        }
+    });
+    const status = api.getStatus(new Date(2026, 0, 1, 12));
+    assert.equal(status.unlocked, true);
+    assert.equal(storage.get('neko.social.unlock.v1'), '2025-12-29');
+    assert.equal(dispatchedEvents.at(-1).detail.existingUser, true);
+});
+
+test('previewing day four cannot advance a new user beyond the natural-day gate', () => {
+    const { api, storage, dispatchedEvents } = loadSocialUnlock({
+        withTutorialState: true,
+        tutorialState: {
+            version: 3, autoStopped: false, firstSeenDate: '2026-01-01',
+            completedRounds: [1], pendingRound: 4, manualResetRound: 4,
+            resetHistory: [{ day: 4, source: 'yui15_replay' }]
+        }
+    });
+    assert.equal(api.getStatus(new Date(2026, 0, 1, 12)).remainingDays, 3);
+    assert.equal(api.getStatus(new Date(2026, 0, 3, 12)).unlocked, false);
+    assert.equal(storage.get('neko.social.unlock.v1'), '2026-01-01');
+    assert.equal(dispatchedEvents.at(-1).detail.existingUser, false);
+    assert.equal(api.getStatus(new Date(2026, 0, 4, 0)).unlocked, true);
+});
+
 test('users whose tutorial first-seen date is three days old skip charging', () => {
     const { api, storage } = loadSocialUnlock({
         withTutorialState: true,
@@ -184,6 +239,9 @@ test('authoritative tutorial migration refreshes an already-rendered social butt
             skippedRounds: []
         },
         authoritativeTutorialState: {
+            version: 3,
+            autoStopped: true,
+            legacyTutorialSettled: true,
             firstSeenDate: today,
             completedRounds: [],
             skippedRounds: [1, 2, 3, 4, 5, 6, 7]

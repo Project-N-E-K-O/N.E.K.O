@@ -1,0 +1,55 @@
+{
+  "title": "¡Prometo no dar órdenes!",
+  "intro": "Juega una partida con Youyi. Busca cómo compartir pantalla y ajustar la frecuencia de las conversaciones. ¿Prefieres oír ánimos o pasos?",
+  "outro": "Para jugar con calma, reduce la frecuencia en Ajustes, en la sección de chat. Puedes compartir pantalla durante una llamada.",
+  "steps": {
+    "mic": [
+      "Pulsa la flecha junto al micrófono",
+      "El micro sirve para las llamadas. Ahora solo abrirás el menú."
+    ],
+    "showMic": [
+      "Compartir pantalla",
+      "Solo verás el menú. No se activará el micrófono, no se mostrarán tus dispositivos ni se compartirá tu pantalla."
+    ],
+    "closeMic": [
+      "Pulsa la flecha para cerrar el menú",
+      "Solo hemos mirado. No has compartido nada."
+    ],
+    "star": [
+      "Pulsa la estrella de cuatro puntas junto a Youyi",
+      "Se abrirá el panel de accesos rápidos."
+    ],
+    "proactive": [
+      "Fíjate en «Chat proactivo»",
+      "Este interruptor permite que ella empiece la conversación."
+    ],
+    "settings": [
+      "Pulsa «Ajustes» al pie del panel",
+      "Abre los ajustes al pie del panel para ver las opciones de chat."
+    ],
+    "chat": [
+      "Abre el chat",
+      "Aquí eliges cuándo te habla y de qué temas."
+    ],
+    "few": [
+      "Frecuencia · Poco",
+      "Una frecuencia baja reduce las interrupciones. En esta práctica tus ajustes no cambian."
+    ],
+    "topics": [
+      "Las huellas marcan los temas elegidos",
+      "Aquí «Compartir pantalla» es un tema. Para compartirla, usa el monitor en la llamada."
+    ],
+    "back": [
+      "Cierra los ajustes",
+      "Puedes volver cuando quieras."
+    ],
+    "choice": [
+      "En esta partida solo puede decir una frase",
+      "Elige una. ¿Cumplirá su promesa?"
+    ]
+  },
+  "labels": {
+    "cheer": "¡Dame ánimos!",
+    "hush": "Chis, que quiero oír los pasos."
+  }
+}

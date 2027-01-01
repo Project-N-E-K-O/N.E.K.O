@@ -1,0 +1,146 @@
+{
+  "zh-CN": {
+    "both": {
+      "line": "那你等等，我再补一句。……辛苦啦，今天。",
+      "replies": [
+        "嗯，你也辛苦啦。",
+        "（在第三句旁边画颗星星）"
+      ],
+      "context": "听说两句都想留，悠怡又补了第三句。"
+    },
+    "one": {
+      "line": "那最后三秒一起数。三，二，一！下班啦！",
+      "replies": [
+        "咱俩一起歇会儿吧。",
+        "（举起手，等她来击掌）"
+      ],
+      "context": "悠怡提议一起倒数，数完了下班前的最后三秒。"
+    }
+  },
+  "zh-TW": {
+    "both": {
+      "line": "等一下，我還有一句。……今天也辛苦了。",
+      "replies": [
+        "嗯，妳也辛苦了。",
+        "（在第三句旁邊畫顆星星）"
+      ],
+      "context": "聽到兩句都想留，悠怡又補了第三句。"
+    },
+    "one": {
+      "line": "那最後三秒一起數。三，二，一！下班啦！",
+      "replies": [
+        "一起休息一下吧。",
+        "（舉起手，等她來擊掌）"
+      ],
+      "context": "悠怡提議一起倒數，數完了下班前的最後三秒。"
+    }
+  },
+  "en": {
+    "both": {
+      "line": "Hang on. Let me add one more thing. You did good today.",
+      "replies": [
+        "Thanks. You did too.",
+        "(I draw a little star beside the third line.)"
+      ],
+      "context": "You wanted to keep both lines, so Youyi added a third."
+    },
+    "one": {
+      "line": "Let’s count down together. Three, two, one! Time to go home!",
+      "replies": [
+        "Let’s take a breather.",
+        "(I hold up a hand for a high five.)"
+      ],
+      "context": "Youyi invited you to count down the last three seconds of the workday with her."
+    }
+  },
+  "ja": {
+    "both": {
+      "line": "あ、待って。もうひとつだけ。……今日も、お疲れさま。",
+      "replies": [
+        "うん、ユーイもお疲れさま。",
+        "（三行目の横に小さな星を描く）"
+      ],
+      "context": "両方とも残すと聞いて、ユーイはもう一言付け足した。"
+    },
+    "one": {
+      "line": "最後の三秒、一緒に数えよう。さん、に、いち！お仕事おしまい！",
+      "replies": [
+        "一緒にひと休みしよっか。",
+        "（ハイタッチしようと手を上げる）"
+      ],
+      "context": "ユーイは一緒に数えようと誘い、終業までの最後の三秒を数えた。"
+    }
+  },
+  "ko": {
+    "both": {
+      "line": "잠깐만, 한마디만 더 할게. ……고생했어, 오늘.",
+      "replies": [
+        "응, 너도 고생했어.",
+        "(세 번째 줄 옆에 작은 별을 그린다)"
+      ],
+      "context": "두 줄 다 남기겠다는 말에 유이가 한마디를 더 했다."
+    },
+    "one": {
+      "line": "마지막 3초는 같이 세자. 셋, 둘, 하나! 퇴근이다!",
+      "replies": [
+        "우리 같이 좀 쉬자.",
+        "(하이파이브를 하려고 손을 든다)"
+      ],
+      "context": "유이는 같이 세자며 퇴근까지 남은 마지막 3초를 셌다."
+    }
+  },
+  "ru": {
+    "both": {
+      "line": "Погоди, я ещё строчку допишу. …Ну и денёк у тебя сегодня. Отдыхай.",
+      "replies": [
+        "Спасибо. И ты отдохни.",
+        "(Рисую звёздочку рядом с третьей строчкой.)"
+      ],
+      "context": "В ответ на просьбу оставить обе строчки Юи добавила третью."
+    },
+    "one": {
+      "line": "Давай вместе последние три секунды. Три, два, один! Работа закончена!",
+      "replies": [
+        "Давай немного отдохнём.",
+        "(Поднимаю ладонь, чтобы дать пять.)"
+      ],
+      "context": "Юи предложила вместе отсчитать последние три секунды до конца рабочего дня."
+    }
+  },
+  "es": {
+    "both": {
+      "line": "Espera, me faltó decirte algo. … Hoy te esforzaste un montón.",
+      "replies": [
+        "Gracias. Tú también le echaste ganas.",
+        "(Dibujo una estrellita junto a la tercera frase.)"
+      ],
+      "context": "Querías guardar las dos frases, así que Youyi añadió una tercera."
+    },
+    "one": {
+      "line": "Contemos juntos los últimos tres segundos. Tres, dos, ¡uno! ¡Se acabó el trabajo!",
+      "replies": [
+        "¿Descansamos un ratito?",
+        "(Levanto la mano para chocar los cinco.)"
+      ],
+      "context": "Youyi te invitó a contar los últimos tres segundos de la jornada con ella."
+    }
+  },
+  "pt": {
+    "both": {
+      "line": "Peraí, faltou uma coisinha. … Você deu duro hoje, hein?",
+      "replies": [
+        "Valeu. Você também, viu?",
+        "(Desenho uma estrelinha ao lado da terceira frase.)"
+      ],
+      "context": "Você quis guardar as duas frases, então Yui acrescentou uma terceira."
+    },
+    "one": {
+      "line": "Então vamos contar os últimos três segundos juntos. Três, dois, um! Acabou o expediente!",
+      "replies": [
+        "Bora descansar um pouquinho?",
+        "(Levanto a mão pra ela bater na minha.)"
+      ],
+      "context": "Yui chamou você pra contar com ela os últimos três segundos do expediente."
+    }
+  }
+}

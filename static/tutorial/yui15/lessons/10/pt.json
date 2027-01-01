@@ -1,0 +1,75 @@
+{
+  "title": "Quem mordeu minha foto 3×4?",
+  "intro": "Escolha um pirulito no editor do cartão de personagem, arraste o adesivo e experimente a outra variação.",
+  "outro": "Para voltar, abra “Personagem → Cartão de personagem → Editar capa”. Quando gostar do resultado, clique em “Salvar rosto do cartão”. O tutorial não salva por você.",
+  "steps": {
+    "star": [
+      "Toque na estrela de quatro pontas",
+      "Passe o cursor sobre o avatar para ver o menu rápido."
+    ],
+    "settings": [
+      "Abra “Ajustes”",
+      "Clique na engrenagem do menu rápido."
+    ],
+    "character": [
+      "Selecione “Personagem”",
+      "Procure a seção do personagem nos ajustes."
+    ],
+    "card": [
+      "Abra “Cartão de personagem”",
+      "Continue na janela dos cartões."
+    ],
+    "select": [
+      "Escolha o personagem atual",
+      "Clique no retrato ou no nome para abrir os detalhes."
+    ],
+    "edit": [
+      "Selecione “Editar capa”",
+      "Passe o cursor sobre a capa e clique no botão de edição. Deixe o perfil como está."
+    ],
+    "sugar": [
+      "Enquadre o rosto antes de escolher o doce",
+      "Use a roda do mouse na prévia para ajustar o tamanho. Se o topo da cabeça estiver cortado, arraste o retrato para baixo. Quando o rosto inteiro aparecer, clique no pirulito rosa."
+    ],
+    "drag": [
+      "Leve o pirulito para perto da boca",
+      "Na prévia, arraste o doce até onde preferir e solte."
+    ],
+    "bite": [
+      "Clique em “Trocar variação”",
+      "Selecione o doce, troque uma vez em “Ajuste de adesivo” e volte à janela principal para ouvir a Yui."
+    ],
+    "choice": [
+      "O que você diria?",
+      "Vamos deixar a marca da mordida?"
+    ],
+    "repair": [
+      "Clique em “Trocar variação” mais uma vez",
+      "Volte ao editor, selecione o mesmo pirulito e troque de novo."
+    ],
+    "leave": [
+      "Saia do editor",
+      "Se estiver só praticando, feche com ×. Para manter as mudanças, salve antes de sair."
+    ],
+    "unavailable": [
+      "Por enquanto, ouça a história",
+      "A seleção do doce não foi confirmada. Tente de novo em “Cartão de personagem → Editar capa”."
+    ],
+    "placement": [
+      "Você escolhe o lugar",
+      "O movimento não foi confirmado. Ainda dá para selecionar o doce e testar a outra variação."
+    ],
+    "unchanged": [
+      "A troca não foi confirmada",
+      "Selecione o pirulito para ver “Trocar variação”. A história continua."
+    ],
+    "returnHome": [
+      "Volte à janela principal e feche os ajustes",
+      "Clique no × no canto superior direito dos ajustes. Deixe o editor do cartão aberto por enquanto."
+    ]
+  },
+  "labels": {
+    "restore": "Então deixa o doce inteiro de novo.",
+    "keep": "Deixa assim. Dá pra ver que é seu."
+  }
+}

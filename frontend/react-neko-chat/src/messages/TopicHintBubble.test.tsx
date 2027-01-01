@@ -2,7 +2,7 @@ import { render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import TopicHintBubble, { isTopicHintMessage } from './TopicHintBubble';
 import MessageBubble from '../full/MessageBubble';
-import { isCompactExportMessageSelectable } from '../compact/history/CompactExportHistoryPanel';
+import { isCompactExportMessageSelectable } from './ExportHistoryPanel';
 import { parseChatMessage, type ChatMessage } from '../message-schema';
 
 function topicHintMessage(author = '桃奈'): ChatMessage {

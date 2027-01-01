@@ -1,0 +1,210 @@
+'use strict'
+// Compiled in a private scope with the selected week1-text dictionary.
+const {chapters,iceOptions,actions}=copy
+window.chapters=chapters
+window.iceOptions=iceOptions
+window.makeStory=(day,short=false)=>{
+ const q=[]
+ const beat=(id,voice,o={})=>q.push({id,voice,action:'',detail:'',...o})
+ const n=(id,voice,o={})=>{
+   const [action,detail]=actions[day][id==='kitty'&&short?'kittyShort':id]
+   q.push({id,voice,action,detail,...o})
+ }
+ const dialog={place:'dialog'},off={place:'dialog',remove:'controls'}
+ const star=(o={})=>n('star',0,{open:'controls',want:'star',aim:true,delay:1.21,...o})
+ const settings=()=>n('settings',0,{want:'settings',place:'quick',delay:1.28,aim:true})
+ const done=(o={})=>beat('done',0,{hold:.82,remove:'all',...o})
+ const one=s=>s.option==='A',two=s=>s.option==='B'
+ const ask=(o={})=>n('choice',iceOptions[day][0],{
+   remove:'all',open:'ice',want:'chatChoice',delay:Math.max(2.83,voiceBank[iceOptions[day][0]].duration+.49),
+   pose:{tilt:7,smile:.64},skip:'done',...o})
+ const answer=(id,v,o={})=>beat(id,v,{reply:true,pre:.26,linger:.31,pose:{smile:.72},...o})
+ if(day===1){
+   if(!short){
+     beat('hello',101,{pose:{action:'wave',smile:.8,tilt:-3},acts:[[.18,'skip',.72]],pre:.13})
+     n('send',0,{open:'chat',want:'send',delay:1.86,aim:true,post:.33})
+     beat('afterSend',102,{point:[487,456],pose:{tilt:6,smile:.57},acts:[[.05,'peek',.97,-1]],noises:[[.32,'idea']]})
+     n('plus',103,{want:'plus',delay:1.48,pose:{smile:.93},acts:[[0,'duang',.91]]})
+     n('sugar',0,{want:'sugar',delay:1.35,aim:true})
+     n('feed',0,{want:'bite',delay:1.07,post:.32,aim:true})
+     n('eat',104,{want:'bonus',delay:1.09,aim:true})
+     n('lastBite',0,{want:'bonus',delay:.83,aim:true,post:.69,when:s=>s.tool&&s.bites<3})
+     n('drop',0,{want:'sugar',delay:1.02,aim:true,when:s=>s.tool})
+     beat('chase',105,{remove:'chat',point:[952,471],aim:true,pre:.27,pose:{tilt:-6,smile:.46}})
+     beat('bonk',0,{hold:1.16,noises:[[.265,'pounce'],[.395,'squish']]})
+     beat('nose',106,{pre:.02,acts:[[.03,'wobble',.6,-1]],pose:{action:'cover',shy:.6}})
+     n('zoom',0,{want:'zoom',mode:'wheel',delay:1.21,post:.27,aim:true})
+   }
+   ask({pose:{shy:.68,tilt:-7},acts:[[.05,'peek',.58,-1]]})
+   answer('caught',108,{when:one,acts:[[.13,'jolt',.8],[.86,'nuzzle',.71]],pose:{smile:.92,action:'cover'}})
+   answer('here',109,{when:two,acts:[[0,'hop',.86]],pose:{action:'wave',smile:.93}})
+   answer('proud',111,{when:two,pose:{tilt:5,action:'cover',shy:.65},acts:[[.11,'skip',.68]]})
+   done({pose:{smile:.87,tilt:4}})
+ }
+ if(day===2){
+   if(!short){
+     beat('mind',201,{acts:[[.08,'peek',.67,-1],[2.19,'hop',1]],pose:{smile:.59}})
+     n('openHistory',202,{open:'chat',want:'history',delay:1.65,aim:true,post:1.82})
+     n('foldHistory',0,{want:'history',delay:1.16,aim:true})
+     n('toolMenu',0,{want:'plus',delay:1.06,aim:true})
+     n('paw',203,{want:'paw',delay:2.9,aim:true,pose:{action:'cover'}})
+     n('pet',0,{want:'pet',delay:1.23,post:1.06,aim:true})
+     n('againPet',204,{want:'petMore',delay:1.42,post:.98})
+     n('pawDrop',0,{want:'paw',when:s=>s.tool,delay:1,aim:true})
+   }
+   if(short)n('mindRule',0,{open:'chat',hold:1.72,acts:[[.12,'nuzzle',.91,-1]],fx:'pet'})
+   beat('guess',205,{acts:[[.02,'bob',.64],[1.61,'peek',.87,-1]],pose:{tilt:-4,smile:.65},pre:.19})
+   if(short)n('againTools',0,{want:'plus',aim:true,delay:1.05})
+   n('inspire',0,{want:'inspire',delay:1.52,aim:true})
+   n('choice',0,{want:'option',delay:2.31,skip:'done',pose:{tilt:8,smile:.83}})
+   answer('reverse',211,{when:one,acts:[[.08,'jolt',1],[.97,'puni',.96,1]],pose:{shy:.57},noises:[[1.29,'squish']]})
+   answer('listen',212,{when:two,acts:[[.01,'peek',.75,-1]],pose:{tilt:11,headX:-8}})
+   answer('again',208,{when:two,acts:[[0,'pounce',.72,-1]],pose:{smile:.68}})
+   done({pose:{shy:.68,smile:.51,tilt:8}})
+ }
+ if(day===3){
+   if(!short){
+     beat('promise',309,{pose:{action:'wave',smile:.73},acts:[[.12,'skip',.68]]})
+     beat('left',302,{pre:.14,acts:[[0,'duang',1.08,-1]],pose:{headX:-16,tilt:-9,gx:-1,gy:.33,focus:1,action:'both'},hold:1.92})
+     n('mic',303,{open:'controls',place:'quick',want:'micArrow',delay:2.05,aim:true,acts:[[.05,'jolt',.68]]})
+     n('showMic',304,{mark:'screen',point:[1204,113],place:'quick',hold:2.45,pose:{shy:.77},aim:true})
+     n('closeMic',0,{want:'closeMic',place:'quick',delay:1,aim:true})
+     star({open:null})
+     n('proactive',305,{mark:'proactive',place:'quick',aim:true})
+     settings()
+     n('few',0,{...dialog,want:'few',aim:true,delay:1.9,post:.5})
+     n('topics',0,{...dialog,mark:'topics',hold:2.53,point:[1389,424],aim:true})
+     n('back',0,{...dialog,want:'close',aim:true,delay:1.14})
+   }
+   ask({acts:[[.18,'peek',.75,-1]]})
+   answer('cheer',307,{when:one,pre:.4,acts:[[.04,'duang',1.09]],pose:{action:'both',smile:.95},hold:1.98})
+   answer('quota',308,{when:one,pose:{tilt:5,smile:.57},acts:[[.32,'wobble',.42]]})
+   beat('hush',0,{when:two,hold:3.3,remove:'chat',pose:{smile:.71}})
+   done({place:'bye'})
+ }
+ if(day===4){
+   if(!short){
+     beat('hide',401,{acts:[[0,'hop',.99]],pose:{smile:.86,tilt:-4}})
+     n('note',402,{note:'note',pre:.3,fx:'paper'})
+     n('lock',0,{open:'controls',want:'lock',note:'note',delay:1.6})
+     n('fade',0,{note:'note',want:'fade',mode:'hover',post:1.17})
+     n('away',0,{note:'note',want:'away',mode:'move',post:.32})
+     beat('found',403,{note:'note',pose:{headY:6,smile:.67},acts:[[.78,'hop',.86]],noises:[[.67,'idea']]})
+     n('unlock',0,{note:'note',want:'lock',delay:1.15})
+     n('rest',0,{note:'note',want:'rest',delay:1.85})
+     beat('poof',0,{note:'morph',remove:'controls',hold:1.05,noises:[[.27,'cat'],[.88,'bounce']]})
+     n('kitty',404,{note:'cat',want:'cat',showAt:2.88,pre:3.02,delay:4.16,hold:3.35,noises:[[1.38,'pounce'],[2.01,'bounce']]})
+     beat('return',0,{note:'return',hold:1.16,noises:[[.32,'pounce'],[.54,'back'],[.91,'bounce']]})
+   }else{
+     n('kitty',404,{note:'cat',want:'cat',showAt:2.88,pre:3.02,delay:4.2,noises:[[1.38,'pounce'],[2.02,'bounce']]})
+     beat('return',0,{note:'return',hold:1.16,noises:[[.32,'pounce'],[.55,'back']]})
+   }
+   ask({skip:short?'done':'offer',pose:{tilt:6,smile:.23},acts:[[.13,'wobble',.8,-1]]})
+   answer('box',407,{when:one,pose:{tilt:8,shy:.86,action:'cover'},acts:[[.1,'jolt',.82]]})
+   answer('tail',406,{when:two,pose:{smile:.62,shy:.45},acts:[[0,'jolt',.94],[.71,'bob',.7]]})
+   if(!short){
+     n('offer',408,{remove:'chat',open:'controls',want:'social',delay:2.97,aim:true,skip:'done',acts:[[.13,'skip',.84]]})
+     n('community',411,{open:'social',mark:'community',place:'social',aim:true,point:[1224,425],hold:2.65,acts:[[.26,'peek',.68,1]]})
+     n('closeSocial',412,{want:'close',place:'social',delay:3.29,when:s=>!s.socialSeen,pose:{smile:.8}})
+   }
+   done()
+ }
+ if(day===5){
+   if(!short){
+     beat('dragon',501,{acts:[[.19,'hop',.85]],pose:{smile:.76,action:'both'}})
+     beat('gem',502,{point:[561,413],jewel:'give',pose:{lookAt:{x:569,y:440},smile:.65},fx:'star'})
+     beat('wait',503,{jewel:'stay',acts:[[0,'jolt',.93],[.86,'wobble',.53]],pose:{smile:.05}})
+     star()
+     settings()
+     n('character',0,{...dialog,want:'character',delay:1.48,aim:true})
+     n('model',0,{...dialog,want:'model',delay:1.82,aim:true})
+     n('chooseExpr',0,{open:'model',remove:'controls',want:'expr',delay:1.88,place:'model',aim:true})
+     n('xxy',0,{want:'xxy',place:'model',delay:1.38,aim:true})
+     n('play',504,{want:'play',jewel:'preview',place:'model',delay:2.24,pre:.02,showAt:.96,pose:{headY:-5,tilt:5},acts:[[.02,'pounce',.55]]})
+     n('spark',505,{place:'model',pre:.45,hold:5.28,jewel:'preview',fx:'star',pose:{smile:.5}})
+     n('revert',0,{place:'model',want:'close',delay:1.23,pose:{smile:.64}})
+   }
+   if(!short)beat('turnBack',0,{remove:'model',hold:.49,pose:{smile:.57}})
+   ask({jewel:'ask',acts:[[.01,'peek',.65,-1]],pose:{tilt:5,shy:.63}})
+   answer('thanks',507,{when:one,jewel:'touch',pose:{smile:.69},acts:[[.18,'nuzzle',.86,-1]],noises:[[.65,'star']]})
+   beat('myGem',508,{when:one,remove:'chat',jewel:'give',acts:[[.01,'jolt',1],[1.12,'duang',.96]],pose:{smile:.08}})
+   answer('audition',509,{when:two,jewel:'ask',acts:[[.15,'bob',.64]],pose:{shy:.72}})
+   beat('shine',510,{when:two,remove:'chat',pre:.16,pose:{star:1,smile:.94},acts:[[0,'pounce',.89,-1]],hold:1.65,noises:[[.3,'star']]})
+   done({pose:{smile:.7,tilt:-6}})
+ }
+ if(day===6){
+   if(!short){
+     beat('orders',601,{pre:.24,acts:[[0,'pounce',.98,-1]],hold:1.35,mug:'plain',noises:[[.31,'pounce']]})
+     beat('shy',602,{mug:'plain',pose:{action:'cover',shy:.7,headY:-4},acts:[[.03,'jolt',.46]]})
+     beat('reminder',603,{mug:'plain',pose:{smile:.64,tilt:5},acts:[[.19,'peek',.61,-1]]})
+     star()
+     n('power',0,{place:'quick',want:'power',delay:1.9,aim:true})
+     n('plugins',0,{...off,open:'plugin',want:'plugins',delay:1.61,post:.36,aim:true})
+     n('installed',0,{...dialog,mark:'status',point:[929,457],aim:true,hold:1.85})
+     n('exitConsole',604,{...dialog,want:'close',delay:2.84,pose:{lookAt:{x:1161,y:419},shy:.47}})
+     n('sill',0,{open:'hud',remove:'plugin',want:'sill',delay:1.81,aim:true})
+   }
+   n('letter',605,{mug:'read',pre:.14,pose:{lookAt:{x:533,y:707},headY:-6},acts:[[.04,'bob',.5]]})
+   if(!short)n('stop',606,{mug:'read',want:'stop',delay:2.13,post:.52,aim:true,acts:[[.02,'jolt',.95],[.73,'wobble',.68]]})
+   ask({mug:'small',pose:{smile:.6,tilt:-4}})
+   answer('roger',613,{when:one,mug:'small',acts:[[.01,'hop',.89]],pose:{action:'wave',smile:.83}})
+   beat('askMug',612,{when:one,remove:'chat',mug:'plain',pose:{lookAt:{x:607,y:491},tilt:-5},acts:[[.19,'peek',.88,-1]]})
+   answer('cheers',610,{when:two,mug:'clink',pose:{smile:.93},noises:[[.89,'idea']]})
+   beat('drink',611,{when:two,mug:'drink',remove:'chat',pose:{smile:.78,headY:-4},linger:1.28})
+   done({pose:{smile:.81}})
+ }
+ if(day===7){
+   if(!short){
+     n('text',716,{frame:'solo',pre:.23,pose:{lookAt:{x:820,y:454}}})
+     beat('photoRun',702,{frame:'solo',acts:[[0,'hop',.69]],pose:{smile:.89,action:'wave'}})
+     n('miss',703,{frame:'solo',pose:{tilt:10},pre:.22})
+     star()
+     n('memory',0,{place:'quick',want:'memory',delay:1.34,aim:true})
+     n('recent',0,{...off,open:'memory',want:'recent',delay:1.53,aim:true})
+     n('response',704,{...dialog,want:'response',delay:1.55,post:.4,aim:true})
+     n('edit',0,{...dialog,want:'edit',aim:true,delay:1.3})
+     n('fill',0,{...dialog,want:'fill',aim:true,delay:1.72,post:.48})
+     n('confirm',705,{...dialog,want:'confirm',delay:1.75,pose:{lookAt:{x:1230,y:392},smile:.65}})
+     n('saveMemory',0,{...dialog,want:'saveMemory',delay:1.63,post:.98,aim:true})
+     n('back7',0,{...dialog,want:'close',delay:1.17,aim:true})
+     beat('arrive',706,{remove:'memory',frame:'meet',pose:{smile:.86}})
+   }
+   ask({skip:'decline',portrait:true,pose:{smile:.81,tilt:-8}})
+   answer('heart',715,{when:one,portrait:true,pose:{smile:.89},acts:[[.16,'skip',.74]],skip:'decline'})
+   answer('fierce',709,{when:two,portrait:true,pose:{smile:.48},acts:[[.07,'bob',.71]],skip:'decline'})
+   n('pose',0,{remove:'chat',want:'pos',frame:'together',delay:1.42,skip:'decline',post:.28})
+   n('count',710,{frame:'together',skip:'decline',pre:.2,linger:.76})
+   beat('result',s=>one(s)?711:714,{when:s=>s.prize,album:true,pose:{smile:.87,action:'cover',lookAt:{x:366,y:472}},fx:'paper',pre:.41})
+   beat('goodbye',712,{when:s=>s.prize,album:true,pose:{smile:.82,action:'wave',tilt:6},music:'finish',pre:.27,linger:.74})
+   beat('decline',713,{when:s=>!s.prize,place:'quiet',remove:'all',pose:{smile:.63,nod:.65}})
+   done({album:true,hold:1.03,pose:{smile:.92,tilt:6}})
+ }
+ return q
+}
+window.gazeLesson=()=>[
+ {id:'bet',voice:801,pose:{shy:.4},acts:[[.04,'peek',.86,-1]]},
+ {id:'assert',voice:802,pose:{nod:.73}},
+ {id:'demoLeft',action:actions.gaze.demoLeft[0],detail:actions.gaze.demoLeft[1],want:'glanceLeft',mode:'move',post:.37,aim:true},
+ {id:'demoRight',action:actions.gaze.demoRight[0],detail:actions.gaze.demoRight[1],want:'glanceRight',mode:'move',post:.63,aim:true},
+ {id:'confess',voice:803,pose:{shy:.74,action:'cover'},acts:[[.05,'wobble',.58]]},
+ {id:'gazeStar',action:actions.gaze.gazeStar[0],detail:actions.gaze.gazeStar[1],open:'controls',want:'star',delay:1.58,aim:true},
+ {id:'settings',action:actions.gaze.settings[0],detail:actions.gaze.settings[1],want:'settings',place:'quick',delay:1.24,aim:true},
+ {id:'shape',action:actions.gaze.shape[0],detail:actions.gaze.shape[1],want:'avatar',place:'dialog',delay:1.44,aim:true},
+ {id:'switch',action:actions.gaze.switch[0],detail:actions.gaze.switch[1],want:'tracking',place:'dialog',delay:1.68,aim:true},
+ {id:'off',voice:804,action:actions.gaze.off[0],want:'close',place:'dialog',delay:1.17,aim:true},
+ {id:'noLeft',action:actions.gaze.noLeft[0],detail:actions.gaze.noLeft[1],want:'glanceLeft',remove:'controls',mode:'move',post:.66},
+ {id:'noRight',action:actions.gaze.noRight[0],detail:actions.gaze.noRight[1],want:'glanceRight',mode:'move',post:.6},
+ {id:'smug',voice:805,pose:{shake:.32,smile:.84,action:'cover'},acts:[[.22,'skip',.62]]},
+ {id:'smile',voice:806,pose:{shy:.73,tilt:6},linger:.48},
+ {id:'returnGaze',hold:.6,pose:{smile:.82}}
+]
+window.replayLesson=()=>[
+ {id:'star',voice:807,action:actions.replay.star[0],detail:actions.replay.star[1],open:'controls',want:'star',delay:1.85,aim:true},
+ {id:'memory',action:actions.replay.memory[0],detail:actions.replay.memory[1],place:'quick',want:'memory',delay:1.32,aim:true},
+ {id:'guide',action:actions.replay.guide[0],detail:actions.replay.guide[1],place:'dialog',remove:'controls',open:'memory',want:'guide',delay:1.64,aim:true},
+ {id:'expand',action:actions.replay.expand[0],detail:actions.replay.expand[1],place:'dialog',want:'expand',delay:1.57,aim:true},
+ {id:'dismiss',voice:808,action:actions.replay.dismiss[0],detail:actions.replay.dismiss[1],place:'dialog',want:'dismiss',delay:2.29,aim:true},
+ {id:'back7',action:actions.replay.back7[0],place:'dialog',want:'close',delay:1.11,aim:true},
+ {id:'oopsAgain',voice:809,remove:'memory',pre:.12,pose:{shy:.67,action:'cover'},acts:[[.05,'jolt',.81],[1.4,'wobble',.55]]},
+ {id:'replayed',hold:.63,pose:{smile:.86}}
+]

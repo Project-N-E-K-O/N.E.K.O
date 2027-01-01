@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "我不出声，尾巴偷偷指左边也算指挥吗？",
+    "replies": [
+      "算！尾巴也得守规矩。",
+      "（故意往右走两步）"
+    ],
+    "context": "悠怡说好不指挥，游戏还没开始就喊了“左边”。"
+  },
+  "zh-TW": {
+    "line": "我不出聲，尾巴偷偷指左邊也算指揮嗎？",
+    "replies": [
+      "算！尾巴也要守規矩。",
+      "（故意往右走兩步）"
+    ],
+    "context": "悠怡說好不指揮，遊戲還沒開始就喊了「左邊」。"
+  },
+  "en": {
+    "line": "If my tail points left… am I still telling you what to do?",
+    "replies": [
+      "Yep! The rules go for your tail, too.",
+      "(I take two steps to the right on purpose.)"
+    ],
+    "context": "Youyi promised not to give orders, then yelled “Left!” before the game even started."
+  },
+  "ja": {
+    "line": "私が黙ってても、しっぽが左を指したら指図になっちゃう？",
+    "replies": [
+      "なるよ。しっぽも約束守ってね。",
+      "（わざと右に二歩進む）"
+    ],
+    "context": "ユーイは指図しないと約束したのに、ゲームが始まる前に「左！」と叫んだ。"
+  },
+  "ko": {
+    "line": "나 아무 말 안 해도 꼬리가 왼쪽을 가리키면 훈수야?",
+    "replies": [
+      "응! 꼬리도 약속은 지켜야지.",
+      "(일부러 오른쪽으로 두 걸음 간다)"
+    ],
+    "context": "유이는 훈수를 안 두겠다고 해 놓고 게임이 시작되기도 전에 “왼쪽!” 하고 외쳤다."
+  },
+  "ru": {
+    "line": "А если я молчу, а хвост показывает налево, я всё равно командую?",
+    "replies": [
+      "Ага! Для хвоста те же правила.",
+      "(Нарочно делаю два шага вправо.)"
+    ],
+    "context": "Юи обещала не командовать, но ещё до начала игры крикнула «Слева!»"
+  },
+  "es": {
+    "line": "Si me quedo calladita y mi cola apunta a la izquierda, ¿eso cuenta como dar órdenes?",
+    "replies": [
+      "¡Sí! Tu cola también tiene que portarse bien.",
+      "(Doy dos pasos a la derecha a propósito.)"
+    ],
+    "context": "Youyi prometió no dar órdenes, pero gritó «¡A la izquierda!» antes de empezar la partida."
+  },
+  "pt": {
+    "line": "Se eu ficar quietinha e minha cauda apontar pra esquerda, conta como palpite?",
+    "replies": [
+      "Conta! A regra vale pra sua cauda também.",
+      "(Dou dois passos pra direita de propósito.)"
+    ],
+    "context": "A Yui prometeu não dar palpite, mas gritou “Esquerda!” antes mesmo de começar o jogo."
+  }
+}

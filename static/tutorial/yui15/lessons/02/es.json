@@ -1,0 +1,65 @@
+{
+  "title": "Leo tu mente",
+  "intro": "Lee las reglas en el historial, acaricia a Youyi y responde con «Ideas». Aquí solo verás mensajes de práctica.",
+  "outro": "¿No sabes qué decir? Prueba «Ideas». En un chat normal, la respuesta se envía en cuanto la eliges.",
+  "steps": {
+    "openHistory": [
+      "Pulsa la barra azul para ver el historial",
+      "Lee los dos mensajes que te acaba de mandar."
+    ],
+    "foldHistory": [
+      "Pulsa de nuevo la barra azul",
+      "El historial se cierra. Ahora te toca a ti."
+    ],
+    "toolMenu": [
+      "Abre «＋» o el menú de objetos",
+      "Busca una patita de gato."
+    ],
+    "paw": [
+      "Elige «Pata de gato»",
+      "Piensa en una frase. No la escribas."
+    ],
+    "pet": [
+      "Tócale la cabeza con la patita",
+      "A ver si adivina lo que piensas."
+    ],
+    "againPet": [
+      "¿Otra caricia?",
+      "Vuelve a pulsar la patita para soltarla."
+    ],
+    "pawDrop": [
+      "A ver si lo adivina",
+      "Vuelve a pulsar la patita para soltarla."
+    ],
+    "inspire": [
+      "Pulsa «Ideas» para ver qué contestar",
+      "En un chat real, la respuesta se envía al elegirla. Aquí solo practicas."
+    ],
+    "choice": [
+      "¿Ha acertado?",
+      "Elige qué contestarle."
+    ],
+    "mindRule": [
+      "Piensa en una frase",
+      "Sin escribir nada, escucha qué se le ocurre."
+    ],
+    "noTarget": [
+      "Youyi está fuera de alcance",
+      "Vuelve a intentarlo cuando le veas la cara entera."
+    ],
+    "readRules": [
+      "Dos reglas para leer la mente",
+      "Si me acaricias la cabeza, sé lo que piensas. ¡No me lo digas! ¡Déjame adivinar!"
+    ],
+    "inspireFull": [
+      "Pulsa «Modo GalGame» para ver las respuestas",
+      "En un chat real, la respuesta se envía al elegirla. Aquí solo practicas."
+    ]
+  },
+  "labels": {
+    "mind": "Si me acaricias la cabeza, sé lo que piensas.",
+    "guess": "¡No me lo digas! ¡Déjame adivinar!",
+    "A": "¿No serás tú la que piensa eso?",
+    "B": "A ver, ¿y ahora qué estoy pensando?"
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "我怎么老露馅呀……换你藏！一、二……",
+    "replies": [
+      "数慢点，我还没钻进纸箱……糟了。",
+      "（悄悄绕到你背后，跟着你转）"
+    ],
+    "context": "捉迷藏时，悠怡说纸箱上写的「小猫」就是她。"
+  },
+  "zh-TW": {
+    "line": "我怎麼老是露餡啊……換你躲！一、二……",
+    "replies": [
+      "數慢一點，我還沒鑽進紙箱……糟糕。",
+      "（偷偷繞到你背後，跟著你轉）"
+    ],
+    "context": "玩捉迷藏時，悠怡說紙箱上寫的「小貓」就是她。"
+  },
+  "en": {
+    "line": "I keep giving myself away! Your turn to hide. One, two…",
+    "replies": [
+      "Slower! I’m still climbing into the box… Oops.",
+      "(I tiptoe behind you, matching every turn.)"
+    ],
+    "context": "During hide-and-seek, Youyi said the “Only kittens” sign on the box was for her."
+  },
+  "ja": {
+    "line": "すぐバレちゃうなあ。今度は私が鬼ね！ いーち、にーい……",
+    "replies": [
+      "ゆっくり数えて！ まだ箱に入ってる途中……あっ。",
+      "（振り向くたびに、そっと背中側に回る）"
+    ],
+    "context": "かくれんぼ中、ユーイは段ボールに書かれた「子猫」は自分のことだと言った。"
+  },
+  "ko": {
+    "line": "난 왜 맨날 들키지? 이번엔 내가 술래! 하나, 둘…",
+    "replies": [
+      "천천히 세 줘, 아직 상자에 다 못 들어갔… 앗!",
+      "(네가 돌아볼 때마다 살금살금 등 뒤로 숨는다.)"
+    ],
+    "context": "숨바꼭질 중에 유이는 상자에 쓰인 ‘아깽이’가 바로 자기라고 했다."
+  },
+  "ru": {
+    "line": "Я всё время себя выдаю! Теперь я ищу. Раз, два…",
+    "replies": [
+      "Не так быстро! Я ещё в коробку лезу… Ой!",
+      "(Крадусь у тебя за спиной, повторяя каждый поворот.)"
+    ],
+    "context": "Играя в прятки, Юи сказала, что надпись «Только котята» на коробке про неё."
+  },
+  "es": {
+    "line": "¡Siempre me delato! Ahora te escondes tú. Uno, dos…",
+    "replies": [
+      "¡Más despacio, que aún me estoy metiendo en la caja! Uy…",
+      "(Me pongo detrás de ti y sigo tus giros de puntillas.)"
+    ],
+    "context": "Jugando al escondite, Youyi dijo que el letrero «Solo gatitos» de la caja se refería a ella."
+  },
+  "pt": {
+    "line": "Eu sempre me entrego! Agora você se esconde. Um, dois…",
+    "replies": [
+      "Conta devagar, ainda tô entrando na caixa… Ih!",
+      "(Cada vez que você se vira, dou a volta e fico atrás de você.)"
+    ],
+    "context": "No esconde-esconde, a Yui disse que o aviso “Só gatinhos” na caixa era pra ela."
+  }
+}

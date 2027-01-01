@@ -1,4 +1,5 @@
 import re
+import tarfile
 from pathlib import Path
 from tests.static_app_parts import read_js_parts
 
@@ -165,25 +166,34 @@ def test_steps_registry_registers_global_resistance_steps_for_all_rounds():
     assert "if (!steps[id]) {" in source
 
 
-def test_resistance_audio_assets_use_new_ten_character_names():
-    audio_root = ROOT / "static" / "assets" / "tutorial" / "guide-audio"
-    new_files = [
+@pytest.fixture(scope="module")
+def packaged_guide_audio():
+    root = ROOT / "assets" / "tutorial-audio"
+    prefix = "assets/tutorial/guide-audio/"
+    clips = {}
+    for pack in ("zh-CN", "en", "ja", "ko", "ru", "zh-TW", "es", "pt"):
+        with tarfile.open(root / f"{pack}.tar.gz", "r:gz") as archive:
+            members = [item for item in archive if item.isfile() and item.name.startswith(prefix)]
+        if pack in {"zh-TW", "es", "pt"}:
+            # These languages reuse zh or en recordings via the plugin's locale fallback.
+            assert not members, pack
+            continue
+        assert len(members) == 5 and all(item.size > 0 for item in members), pack
+        locale = "zh" if pack == "zh-CN" else pack
+        clips[locale] = sorted(item.name for item in members)
+    return clips
+
+
+def test_only_plugin_handoff_and_resistance_recordings_are_packaged(packaged_guide_audio):
+    files = [
+        "有了它们，我不光能看.mp3",
         "喵！现在是人家的教学.mp3",
         "真是的，又在乱动鼠标.mp3",
         "最后警告一次喵！你要.mp3",
         "人家已经忍你很久了！.mp3",
     ]
-    legacy_files = [
-        "喂！不要拽我啦，现在.mp3",
-        "等一下啦！还没结束呢.mp3",
-        "人类！你真的很没礼貌.mp3",
-    ]
-
-    for locale in ["zh", "en", "ja", "ko", "ru"]:
-        for file_name in new_files:
-            assert (audio_root / locale / file_name).is_file()
-        for file_name in legacy_files:
-            assert not (audio_root / locale / file_name).exists()
+    for locale, members in packaged_guide_audio.items():
+        assert members == sorted(f"assets/tutorial/guide-audio/{locale}/{name}" for name in files)
 
 
 def test_day2_round_targets_compact_tool_flow_after_day_swap():
@@ -241,15 +251,11 @@ def test_day2_round_targets_compact_tool_flow_after_day_swap():
     assert "day2_galgame_games" not in round_block
 
 
-def test_day2_tool_wheel_rotation_narration_is_retired_with_its_audio():
+def test_day2_tool_wheel_rotation_narration_is_retired_with_its_audio(packaged_guide_audio):
     source = DAY2_GUIDE_PATH.read_text(encoding="utf-8")
-    audio_file = "day2-tool-wheel-rotation.mp3"
-
     assert "avatar_floating_day2_tool_wheel_rotation" not in source
-    for locale in ["zh", "ja", "ko", "en", "ru"]:
-        assert not (
-            ROOT / "static" / "assets" / "tutorial" / "guide-audio" / locale / audio_file
-        ).exists()
+    for members in packaged_guide_audio.values():
+        assert not any(name.endswith("/day2-tool-wheel-rotation.mp3") for name in members)
 
 
 def test_day3_round_keeps_intro_text_and_moves_personalization_after_day_swap():
@@ -324,14 +330,14 @@ def test_day5_round_wrap_returns_to_capsule_input_like_day2_wrap():
     assert "petalTransition: true" in wrap_block
 
 
-def test_day5_wrap_voice_key_has_audio_file():
-    if not DAY5_GUIDE_PATH.exists():
-        pytest.skip("Day 5 guide is not shipped in this PR")
+def test_day5_wrap_keeps_scene_metadata_without_shipping_the_retired_clip(packaged_guide_audio):
     source = DAY5_GUIDE_PATH.read_text(encoding="utf-8")
     audio_file = "好啦好啦，快去试试这.mp3"
 
     assert f"avatar_floating_day5_wrap: zhAudio('{audio_file}')" in source
-    assert (ROOT / "static" / "assets" / "tutorial" / "guide-audio" / "zh" / audio_file).is_file()
+    assert "voiceKey: 'avatar_floating_day5_wrap'" in source
+    for members in packaged_guide_audio.values():
+        assert not any(name.endswith(f"/{audio_file}") for name in members)
 
 
 def test_day6_round_wrap_returns_to_capsule_input_like_day2_wrap():

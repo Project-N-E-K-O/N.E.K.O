@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "要是水杯告状说我凶，你帮谁呀？",
+    "replies": [
+      "我帮你。你轻声再说一遍？",
+      "（学水杯）我都吓得冒泡了！"
+    ],
+    "context": "悠怡试着写喝水提醒，却把话说给了水杯。"
+  },
+  "zh-TW": {
+    "line": "要是水杯告狀說我兇，你幫誰呀？",
+    "replies": [
+      "我幫你。你小聲點再說一次？",
+      "（學水杯）我都嚇到冒泡了！"
+    ],
+    "context": "悠怡試著寫喝水提醒，卻對著水杯說起話來。"
+  },
+  "en": {
+    "line": "If the glass says I was too harsh, whose side are you on?",
+    "replies": [
+      "Yours. Try it a little softer?",
+      "(As the glass) I got so scared I fizzed!"
+    ],
+    "context": "Youyi tried to write a reminder to drink water and ended up addressing the glass."
+  },
+  "ja": {
+    "line": "コップに「声がこわい」って言われたら、どっちの味方？",
+    "replies": [
+      "ユーイの味方。小声でもう一回！",
+      "（コップの声で）びっくりして泡が出たよ！"
+    ],
+    "context": "ユーイは水を飲むように声をかけるつもりで、コップに話しかけた。"
+  },
+  "ko": {
+    "line": "물컵이 내 말투가 무섭다고 이르면 넌 누구 편이야?",
+    "replies": [
+      "네 편이지. 좀 더 부드럽게 말해 볼래?",
+      "(물컵 흉내를 내며) 놀라서 거품이 뽀글뽀글!"
+    ],
+    "context": "유이는 물 마시기 알림을 쓰다가 물컵에 말을 걸었다."
+  },
+  "ru": {
+    "line": "Если стакан пожалуется, что я слишком грозная, ты за кого?",
+    "replies": [
+      "За тебя! Попробуй ещё раз, только потише.",
+      "(Голосом стакана) Я от испуга аж запузырился!"
+    ],
+    "context": "Юи сочиняла напоминание о воде и обратилась к стакану."
+  },
+  "es": {
+    "line": "Si el vaso se queja de que soy muy mandona, ¿a quién defiendes?",
+    "replies": [
+      "A ti. ¿Lo intentas con voz más suave?",
+      "(Haciendo de vaso) ¡Del susto me salieron burbujas!"
+    ],
+    "context": "Youyi intentó escribir un recordatorio para beber agua y terminó hablándole al vaso."
+  },
+  "pt": {
+    "line": "Se o copo reclamar que eu fui brava, de que lado você fica?",
+    "replies": [
+      "Do seu! Tenta de novo, mais de mansinho?",
+      "(Imitando o copo) Levei um susto que até borbulhei!"
+    ],
+    "context": "Yui tentou escrever um lembrete pra beber água e acabou falando com o copo."
+  }
+}

@@ -325,6 +325,15 @@ export function init(): void {
         }
     }
 
+    function leftFirstDaySeat(entry?: IcebreakerDay & { seatSkipped?: boolean; seatInterrupted?: boolean }) {
+        return entry?.seatSkipped === true || entry?.seatInterrupted === true;
+    }
+
+    function schedulingEntry(days: NonNullable<IcebreakerStore['days']>, day: number) {
+        const entry = days[String(day)];
+        return day === 1 && leftFirstDaySeat(entry) ? undefined : entry;
+    }
+
     function isRecentNewUserIcebreakerEntry(entry?: IcebreakerDay) {
         if (!entry || typeof entry !== 'object') return false;
         const timestamps = [
@@ -359,7 +368,7 @@ export function init(): void {
 
         let latest = 0;
         for (let day = 1; day <= 7; day += 1) {
-            const entry = days[String(day)];
+            const entry = schedulingEntry(days, day);
             if (!entry || typeof entry !== 'object') continue;
             if (entry.completed === true) continue;
             [
@@ -404,7 +413,7 @@ export function init(): void {
         const finalDay = days['7'];
         if (finalDay && finalDay.completed === true) return false;
         for (let day = 1; day <= 7; day += 1) {
-            const entry = days[String(day)];
+            const entry = schedulingEntry(days, day);
             if (isNewUserIcebreakerEntryBlocking(entry)) {
                 return true;
             }
@@ -419,7 +428,7 @@ export function init(): void {
         const days = store && typeof store.days === 'object' ? store.days : null;
         if (days) {
             for (let day = 1; day <= 7; day += 1) {
-                const entry = days[String(day)];
+                const entry = schedulingEntry(days, day);
                 if (!entry || typeof entry !== 'object') continue;
                 if (entry.completed === true) continue;
                 const latest = Math.max(
@@ -1216,10 +1225,23 @@ export function init(): void {
     }
     mod.canTriggerProactively = canTriggerProactively;
 
+    let icebreakerRetry: Timer | null = null;
+    function resumeAfterSeatExit() {
+        // Skip intentionally has no icebreaker-ended event. Only replace the
+        // still-owned retry, never a newer chat timer or a stopped scheduler.
+        if (icebreakerRetry === null || S.proactiveChatTimer !== icebreakerRetry) return;
+        if (leftFirstDaySeat(readNewUserIcebreakerStore()?.days?.['1'])) scheduleProactiveChat();
+    }
+    window.addEventListener('neko:yui15-seat-end', resumeAfterSeatExit);
+    window.addEventListener('storage', event => {
+        if (event.key === NEW_USER_ICEBREAKER_STORAGE_KEY) resumeAfterSeatExit();
+    });
+
     /**
      * 主动搭话定时触发功能
      */
     function scheduleProactiveChat() {
+        icebreakerRetry = null;
         _syncProactiveElection();
         _checkWallClockJump();
         // 清除现有定时器
@@ -1257,6 +1279,7 @@ export function init(): void {
                 scheduleProactiveChat,
                 getNewUserIcebreakerBlockingRetryMs() || getNewUserIcebreakerRetryDelayMs()
             );
+            icebreakerRetry = S.proactiveChatTimer;
             return;
         }
         if (!canTriggerProactively()) {
@@ -1265,6 +1288,7 @@ export function init(): void {
             var icebreakerRetryMs = getNewUserIcebreakerBlockingRetryMs();
             if (icebreakerRetryMs > 0) {
                 S.proactiveChatTimer = setTimeout(scheduleProactiveChat, icebreakerRetryMs + 250);
+                icebreakerRetry = S.proactiveChatTimer;
             }
             return;
         }
@@ -2744,6 +2768,7 @@ export function init(): void {
     mod.syncProactiveVisionDuringSpeech = syncProactiveVisionDuringSpeech;
 
     function stopProactiveChatSchedule() {
+        icebreakerRetry = null;
         if (S.proactiveChatTimer) {
             clearTimeout(S.proactiveChatTimer);
             S.proactiveChatTimer = null;

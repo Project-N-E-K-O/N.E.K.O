@@ -67,6 +67,23 @@
         }
     }
 
+    // The memory browser shares progress with Home, but not its live seat.
+    // A delayed notification must never interrupt a newer visit.
+    window.addEventListener('storage', event => {
+        if (event.key !== RESET_BROADCAST_KEY || !event.newValue) return;
+        try {
+            if (event.storageArea !== window.localStorage) return;
+            const reset = JSON.parse(event.newValue);
+            const latest = JSON.parse(localStorage.getItem(RESET_BROADCAST_KEY));
+            if (reset?.day !== 'all' || latest?.day !== 'all' || reset.resetAt !== latest.resetAt ||
+                !Number.isFinite(Date.parse(reset.resetAt))) return;
+            const store = JSON.parse(localStorage.getItem(ICEBREAKER_STORAGE_KEY));
+            if (!store?.days || Object.keys(store.days).length ||
+                window.avatarFloatingGuideEndState?.endedAt > Date.parse(reset.resetAt)) return;
+            window.dispatchEvent(new CustomEvent(ICEBREAKER_RESET_EVENT, { detail: { day: 'all' } }));
+        } catch { /* Unreadable or obsolete notifications have no effect. */ }
+    });
+
     function dispatchGuideResetEvent(detail) {
         window.dispatchEvent(new CustomEvent(RESET_EVENT, { detail }));
 
@@ -85,6 +102,7 @@
         const round = normalizeRound(day);
         const source = options.source || 'home_reset_button';
 
+        if (window.NekoYui15Schedule) return STATE_API.requestReplay(round);
         resetIcebreakerDay(round);
         const state = STATE_API.resetRound(round, { source });
         dispatchGuideResetEvent({ day: round, source, resetAt: state.updatedAt, state });
@@ -94,6 +112,8 @@
     function resetAllGuideRoundState(options = {}) {
         const source = options.source || 'all_tutorial_reset';
 
+        // Full resets restart day one's sofa even after a previous skip.
+        // A one-day replay returns through requestReplay above and keeps it.
         resetAllIcebreakerDays();
         const state = STATE_API.resetAll({ source });
         dispatchGuideResetEvent({ day: 'all', source, resetAt: state.updatedAt, state });
@@ -154,6 +174,11 @@
     async function resetHomeTutorialDay(day, options = {}) {
         const round = normalizeRound(day);
         const source = options.source || 'home_reset_button';
+        if (window.NekoYui15Schedule) {
+            const state = await window.NekoYui15Schedule.requestReplay(round);
+            showResetToast(round);
+            return state;
+        }
         let state = null;
         const manager = window.universalTutorialManager || null;
         if (manager && typeof manager.resetAvatarFloatingGuideRoundState === 'function') {
@@ -178,6 +203,7 @@
     }
 
     async function resetAllAvatarFloatingGuideDays(options = {}) {
+        if (window.NekoYui15Schedule) await STATE_API.ready();
         const state = resetAllGuideRoundState(options);
         if (typeof STATE_API.flush === 'function') {
             await STATE_API.flush();
@@ -205,7 +231,7 @@
     function showResetToast(day) {
         const message = translateResetMessage(
             'tutorial.reset.daySuccess',
-            '已重置第 {{day}} 天新手教程，请刷新 Neko 后启动。',
+            '已安排重播第 {{day}} 天，刷新主页即可开始。',
             { day }
         );
         if (typeof window.showTutorialResetNotice === 'function') {

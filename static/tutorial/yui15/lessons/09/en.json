@@ -1,0 +1,81 @@
+{
+  "title": "Just a sliver of the window",
+  "intro": "What time does the train leave for the seaside? Try moving a Live2D avatar to the edge of your desktop to uncover the timetable.",
+  "outro": "The train leaves South Station at 9:40 a.m. To make room on your desktop, use Settings → Avatar → Edge Peek. Your switch settings stay in effect.",
+  "steps": {
+    "star": [
+      "Tap the four-pointed star",
+      "Hover over the avatar to find the quick menu."
+    ],
+    "settings": [
+      "Open Settings",
+      "Choose the gear in the quick menu."
+    ],
+    "avatar": [
+      "Select Avatar",
+      "Look for Edge Peek in the settings window."
+    ],
+    "enable": [
+      "Try Edge Peek",
+      "Turn it on yourself to try it. Skip to keep your settings and hear the story."
+    ],
+    "unlock": [
+      "Check the lock before pulling her back",
+      "If “Lock and fade on hover” is on, you can switch it off or leave it as it is."
+    ],
+    "close": [
+      "Close settings",
+      "Use × to return to the desktop. Look at the last column on the timetable."
+    ],
+    "drag": [
+      "Drag the avatar to the right",
+      "Release halfway up the right edge of the screen. Wait for her to peek out."
+    ],
+    "notMoved": [
+      "Let’s read the timetable",
+      "No peek detected. Check the edge, drag lock and stealth settings. The story continues."
+    ],
+    "unavailable": [
+      "Desktop Live2D feature",
+      "Edge Peek is unavailable here. Check the time on the slip and listen to Youyi."
+    ],
+    "choice": [
+      "Can you see the departure time?",
+      "Let her ears stay there or call her back."
+    ],
+    "pull": [
+      "Pull her back",
+      "Drag her face from the edge toward the center of the screen and release."
+    ],
+    "stillAtEdge": [
+      "No return detected",
+      "If she’s locked in place, unlock the avatar or turn off “Lock and fade on hover” before dragging inward."
+    ]
+  },
+  "labels": {
+    "stay": "I can see now. The ears can stay.",
+    "back": "All done. Come on back."
+  },
+  "trip": {
+    "title": "A day by the sea",
+    "headings": [
+      "Plan",
+      "Place",
+      "Time"
+    ],
+    "rows": [
+      [
+        "Train departs",
+        "South Station\nPlatform 3"
+      ],
+      [
+        "Seaside walk",
+        "Harbor boardwalk"
+      ],
+      [
+        "Sunset",
+        "White lighthouse"
+      ]
+    ]
+  }
+}

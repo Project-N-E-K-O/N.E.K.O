@@ -108,9 +108,11 @@ class _FakeLlm:
     def __init__(self, content):
         self.content = content
         self.messages = None
+        self.invocations = 0
         self.closed = False
 
     async def ainvoke(self, messages):
+        self.invocations += 1
         self.messages = messages
         return SimpleNamespace(content=self.content)
 
@@ -584,6 +586,44 @@ class _RealDedupAppendContextManager(_FakeAppendContextManager):
 
 
 @pytest.mark.asyncio
+async def test_pending_hiding_line_is_cached_only_once_across_a_window_rebuild(monkeypatch):
+    import asyncio
+
+    mgr = _RealDedupAppendContextManager()
+    cached = []
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def cache(**kwargs):
+        cached.append(kwargs["text"])
+        started.set()
+        await release.wait()
+        return True, ""
+
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    monkeypatch.setattr(system_router, "_validate_local_mutation_request", _allow_local_mutation)
+    monkeypatch.setattr(icebreaker_router, "_cache_icebreaker_context_memory", cache)
+
+    def send(session_id):
+        icebreaker_route_state.activate_icebreaker_route("Lan", session_id)
+        return icebreaker_router.icebreaker_context(_FakeRequest({
+            "lanlan_name": "Lan", "session_id": session_id, "role": "assistant", "text": "藏在哪里呢？",
+            "request_id": "icebreaker-assistant-1798400000000-abc123",
+            "event": {"day": "1", "node_id": "seat-1604"},
+        }))
+
+    original = asyncio.create_task(send("icebreaker-day1-candy-original"))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        retry = await asyncio.wait_for(send("icebreaker-day1-candy-rebuilt"), 2)
+    finally:
+        release.set()
+        first = await original
+    assert first["ok"] and retry["ok"] and retry["deduped"]
+    assert [line.content for line in mgr.real.session._conversation_history] == cached == ["藏在哪里呢？"]
+    assert len(mgr.real.next_session_context_messages) == 1
+
+
+@pytest.mark.asyncio
 async def test_icebreaker_free_text_reply_sharing_the_users_request_id_is_kept(monkeypatch):
     """The page sends the composer's request id with the user's free text and
     with the reply to it. The reply must reach history; a retry of either line
@@ -978,6 +1018,216 @@ async def test_icebreaker_free_text_interpreter_calls_emotion_llm_with_watermark
     assert "用户自由输入：可以，先试五分钟" in fake_llm.messages[1].content
 
 
+_CANDY_SESSION = "icebreaker-day1-candy-example"
+
+
+def _candy_request(node, user_text, locale="zh-CN"):
+    opening = node == "seat-1601"
+    labels = ("闭眼不许偷看", "闭眼数到三") if opening else ("坐垫底下", "猫耳后面")
+    return _FakeRequest({
+        "lanlan_name": "Lan", "session_id": _CANDY_SESSION, "day": "1", "node_id": node,
+        "i18n_language": locale, "assistant_line": "你藏，我找！" if opening else "藏好了吗？",
+        "options": [{"choice": key, "label": label} for key, label in zip("AB", labels)],
+        "user_text": user_text,
+    }, path="/api/icebreaker/free-text/interpret")
+
+
+def _start_candy(monkeypatch, llm):
+    requests = []
+
+    async def make_client(*args, **kwargs):
+        requests.append(kwargs)
+        return llm
+
+    monkeypatch.setattr(icebreaker_router, "get_config_manager", _FakeConfigManager)
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {})
+    monkeypatch.setattr(system_router, "_validate_local_mutation_request", _allow_local_mutation)
+    monkeypatch.setattr(icebreaker_router, "create_chat_llm_async", make_client)
+    icebreaker_route_state.activate_icebreaker_route("Lan", _CANDY_SESSION)
+    return requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("node", "choice"), [("seat-1601", "A"), ("seat-1601", "B"), ("seat-1604", "B")])
+@pytest.mark.parametrize(("locale", "count", "ear"), [
+    ("zh-CN", "数到三", "猫耳"), ("zh-TW", "數到三", "貓耳"), ("ja", "三つ", "猫耳"),
+    ("ko", "셋", "고양이 귀"), ("en", "three", "cat ears"), ("ru", "трёх", "уш"),
+    ("es", "tres", "orejas"), ("pt", "três", "orelhas"),
+])
+async def test_candy_uses_one_node_specific_recognition(monkeypatch, locale, count, ear, node, choice):
+    opening = node == "seat-1601"
+    if opening:
+        intent = "eyes_shut" if choice == "A" else "count_to_three"
+        text = "不准看呀" if choice == "A" else "数到三再开始找吧"
+        llm = _FakeLlm(json.dumps({"intent": intent, "reply": ""}))
+    else:
+        text = "（悄悄拨开她右边的猫耳，把糖塞在耳后）"
+        llm = _FakeLlm(json.dumps({"action": "choose", "choice": choice, "reply": "discard"}))
+    requests = _start_candy(monkeypatch, llm)
+    result = await icebreaker_router.icebreaker_free_text_interpret(_candy_request(node, text, locale))
+    assert len(requests) == 1 and llm.invocations == 1 and llm.closed
+    assert result == {"ok": True, "action": "choose", "choice": choice, "reply": "", "topic_state": "on_topic"}
+    system, user = (message.content for message in llm.messages)
+    assert system.endswith("======以上为新用户破冰插话解释器系统提示======")
+    if opening:
+        assert all(word in system for word in (count, "eyes_shut", "count_to_three", "ask", "chat"))
+        assert "respond_and_keep_options" not in system + user
+        assert "choice" not in user and "seat-1601" not in user
+        assert "闭眼不许偷看" not in user and "闭眼数到三" not in user
+    else:
+        assert node in system and ear in system and "seat-1601" not in system
+        assert all(field in system for field in ("respond_and_keep_options", "release", "on_topic"))
+        assert "count_to_three" not in system + user and "choice" in user
+    assert "50" in system and "seat_name" not in system + user
+    assert text in user and text not in system
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("intent", "user", "reply", "action", "topic"), [
+    ("ask", "为什么要闭眼？", "这样才不知道糖藏在哪儿呀。", "respond_and_keep_options", "on_topic"),
+    ("chat", "算了，聊点别的吧。", "好呀，最近怎么样？", "release", "hard_exit"),
+])
+async def test_candy_opening_maps_replies_without_advancing(monkeypatch, intent, user, reply, action, topic):
+    llm = _FakeLlm(json.dumps({"intent": intent, "reply": reply}))
+    _start_candy(monkeypatch, llm)
+    result = await icebreaker_router.icebreaker_free_text_interpret(_candy_request("seat-1601", user))
+    assert result == {"ok": True, "action": action, "choice": "", "reply": reply, "topic_state": topic}
+    assert llm.invocations == 1 and llm.closed
+
+
+@pytest.mark.parametrize("payload", [
+    {"action": "choose", "choice": "A"},
+    {"intent": "unknown", "reply": "unsafe"},
+    {"intent": ["eyes_shut"], "reply": ""},
+    {"intent": "eyes_shut", "choice": "B", "reply": ""},
+    {"intent": "count_to_three", "reply": None},
+])
+def test_candy_opening_rejects_mixed_or_invalid_decisions(payload):
+    result = parse_icebreaker_free_text_decision(json.dumps(payload), candy_opening=True)
+    assert result == {"action": "respond_and_keep_options", "choice": "", "topic_state": "on_topic", "reply": ""}
+
+
+def test_candy_opening_does_not_replay_labels_or_old_decisions():
+    data = {"day": 1, "node_id": "seat-1601", "session_id": _CANDY_SESSION, "i18n_language": "en",
+            "assistant_line": "You hide, I seek!", "user_text": "Three, please."}
+    recent = [{"user_text": "Give me a minute", "reply": "How long?", "choice": "B", "action": "choose"}]
+    options = [{"choice": "A", "label": "First label"}, {"choice": "B", "label": "Other label"}]
+    system, prompt = build_icebreaker_free_text_prompts(data, options, recent_turns=recent, derail_streak=1)
+    assert "count_to_three" in system
+    assert prompt.splitlines() == [
+        "Youyi: You hide, I seek!", "Player: Give me a minute", "Youyi: How long?", "Player: Three, please."
+    ]
+    for unrelated in ({"day": 2}, {"session_id": "legacy"}, {"node_id": "seat-1604"}, {"node_id": "1"}):
+        system, prompt = build_icebreaker_free_text_prompts(
+            {**data, **unrelated}, options, recent_turns=recent, derail_streak=1,
+        )
+        assert "count_to_three" not in system
+        assert "First label" in prompt and "Other label" in prompt
+    regular = parse_icebreaker_free_text_decision('{"intent":"count_to_three","reply":""}')
+    assert regular["action"] != "choose"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("text", "action", "reply", "topic"), [
+    ("（把糖塞进冰箱）", "release", "冰箱？我爪子够不着门把手呀！", "on_topic"),
+    ("还没，等等！", "respond_and_keep_options", "好，我再等一下。", "on_topic"),
+    ("不玩了，讲讲星星吧。", "release", "想先听哪颗星星的故事？", "hard_exit"),
+])
+async def test_candy_keeps_the_recognition_reply_without_inventing_a_choice(monkeypatch, text, action, reply, topic):
+    llm = _FakeLlm(json.dumps({"action": action, "choice": "A", "reply": reply, "topic_state": topic}))
+    _start_candy(monkeypatch, llm)
+    mgr = _FakeAppendContextManager()
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    result = await icebreaker_router.icebreaker_free_text_interpret(_candy_request("seat-1604", text))
+    assert result == {"ok": True, "action": action, "choice": "", "reply": reply, "topic_state": topic}
+    assert llm.invocations == 1 and llm.closed
+    assert not mgr.calls and not mgr.spoken
+
+
+def test_candy_omits_empty_history_but_keeps_the_real_exchange_for_a_clarification():
+    data = {"day": 1, "node_id": "seat-1604", "i18n_language": "en", "user_text": "Under it!"}
+    _, empty = build_icebreaker_free_text_prompts(data, [], recent_turns=[], derail_streak=1)
+    assert "Derail streak" not in empty and "Recent free-text turns" not in empty
+    _, follow_up = build_icebreaker_free_text_prompts(
+        data, [], recent_turns=[{"user_text": "The cushion?", "reply": "Where exactly?", "seat_name": "Nimbus"}],
+        derail_streak=0,
+    )
+    assert "The cushion?" in follow_up and "Where exactly?" in follow_up
+    assert "Nimbus" not in follow_up and "seat_name" not in follow_up
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("clip", "line"), [(1605, "原来在坐垫下面！"), (1606, "原来在耳朵后面！")])
+async def test_candy_handoff_appends_only_the_actual_ending(monkeypatch, clip, line):
+    mgr = _FakeAppendContextManager()
+    cached = []
+
+    async def memory(**kwargs):
+        cached.append(kwargs["text"])
+        return True, ""
+
+    monkeypatch.setattr(system_router, "_validate_local_mutation_request", _allow_local_mutation)
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    monkeypatch.setattr(icebreaker_router, "_cache_icebreaker_context_memory", memory)
+    icebreaker_route_state.activate_icebreaker_route("Lan", _CANDY_SESSION)
+    result = await icebreaker_router.icebreaker_context(_FakeRequest({
+        "lanlan_name": "Lan", "session_id": _CANDY_SESSION, "role": "assistant", "text": line,
+        "event": {"day": "1", "node_id": f"seat-{clip}", "handoff": True, "seat_name": "Nimbus"},
+    }))
+    assert result["ok"] and cached == [line]
+    assert [(call["role"], call["text"]) for call in mgr.calls] == [("assistant", line)]
+    assert "Nimbus" not in str(mgr.calls)
+    assert not mgr.spoken
+
+
+def test_legacy_name_decision_cannot_select_a_hiding_place():
+    result = parse_icebreaker_free_text_decision(
+        '{"action":"choose","choice":"A","seat_name":"Nimbus","reply":"Nimbus"}'
+    )
+    assert result == {"action": "respond_and_keep_options", "choice": "", "reply": "", "topic_state": "on_topic"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["context", "choice", "speak", "free_text_interpret"])
+async def test_retired_naming_session_cannot_supply_candy_actions(monkeypatch, endpoint):
+    old = "icebreaker-day1-old"
+    icebreaker_route_state.activate_icebreaker_route("Lan", old)
+    monkeypatch.setattr(system_router, "_validate_local_mutation_request", _allow_local_mutation)
+    for name in ("get_session_manager", "get_config_manager", "record_tutorial_choice"):
+        monkeypatch.setattr(icebreaker_router, name, lambda *a, **kw: pytest.fail("stale scene reached a writer"))
+    body = {"lanlan_name": "Lan", "session_id": old, "day": "1"}
+    event = {"day": "1", "node_id": "seat-1604"}
+    if endpoint == "context":
+        body.update(event=event, role="user", text="Nimbus")
+    elif endpoint == "speak":
+        body.update(event=event, line="Nimbus")
+    elif endpoint == "choice":
+        body.update(node_id="seat-1604", choice="A", label="Nimbus")
+    else:
+        body.update(node_id="seat-1604", user_text="Nimbus", options=[{"choice": "A", "label": "Nimbus"}])
+    result = await getattr(icebreaker_router, "icebreaker_" + endpoint)(_FakeRequest(body))
+    assert result["skipped"] == "stale_session"
+    assert "Nimbus" not in str(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reload", [False, True])
+async def test_candy_ignores_recognition_that_outlived_its_owner(monkeypatch, reload):
+    class LateRecognition(_FakeLlm):
+        async def ainvoke(self, messages):
+            icebreaker_route_state.finalize_icebreaker_route("Lan", _CANDY_SESSION)
+            if reload:
+                icebreaker_route_state.activate_icebreaker_route("Lan", _CANDY_SESSION)
+            return await super().ainvoke(messages)
+
+    llm = LateRecognition('{"action":"choose","choice":"B"}')
+    _start_candy(monkeypatch, llm)
+    result = await icebreaker_router.icebreaker_free_text_interpret(_candy_request("seat-1604", "藏在你耳后！"))
+    assert result["skipped"] == "stale_session"
+    assert "choice" not in result and "reply" not in result and llm.closed
+    assert icebreaker_route_state.is_icebreaker_route_active("Lan") is reload
+
+
 @pytest.mark.asyncio
 async def test_icebreaker_free_text_interpreter_rejects_missing_session_id(monkeypatch):
     monkeypatch.setattr(system_router, "_validate_local_mutation_request", _allow_local_mutation)
@@ -1147,6 +1397,78 @@ async def test_icebreaker_speak_uses_independent_project_tts(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("overrides", "correlated"), [
+    ({}, True),
+    ({"request_id": "icebreaker-user-1798400000000-abc123"}, False),
+    ({"request_id": "icebreaker-tts-1798400000000-ABC123"}, False),
+    ({"request_id": "icebreaker-tts-1798400000000-abc12"}, False),
+    ({"request_id": "icebreaker-tts-1798400000000-abc123\n"}, False),
+    ({"request_id": "icebreaker-tts-1798400000000-" + "a" * 1000}, False),
+    ({"request_id": "icebreaker-tts-１７９８４００００００００-abc123"}, False),
+    ({"request_id": None, "event": {
+        "source": "new_user_icebreaker", "kind": "icebreaker-line",
+        "request_id": "icebreaker-tts-1798400000000-abc123",
+    }}, False),
+    ({"event": {"source": "new_user_icebreaker", "kind": "context"}}, False),
+    ({"event": {"source": "game_route", "kind": "icebreaker-line"}}, False),
+    ({"mirror_text": True}, False),
+])
+async def test_icebreaker_speak_only_correlates_its_own_audio_takeover(monkeypatch, overrides, correlated):
+    from tests.unit.test_core_game_route_memory_contract import (
+        _FakeAliveThread, _FakeConnectedWebSocket, _make_manager,
+    )
+
+    mgr = _make_manager()
+    del mgr.send_user_activity  # Exercise the real USER_ACTIVITY writer.
+    mgr.websocket = _FakeConnectedWebSocket()
+    mgr.tts_thread = _FakeAliveThread()
+    mgr.tts_ready = True
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    session_id = "icebreaker-day1-audio"
+    icebreaker_route_state.activate_icebreaker_route("Lan", session_id)
+    payload = {
+        "lanlan_name": "Lan", "line": "练习对白", "session_id": session_id,
+        "mirror_text": False, "emit_turn_end": True, "interrupt_audio": True,
+        "request_id": "icebreaker-tts-1798400000000-abc123",
+        "event": {"kind": "icebreaker-line", "source": "new_user_icebreaker", "voice_key": "sample"},
+        **overrides,
+    }
+    try:
+        result = await icebreaker_router.icebreaker_speak(_FakeRequest(payload, path="/api/icebreaker/speak"))
+    finally:
+        icebreaker_route_state.finalize_icebreaker_route("Lan", session_id)
+    assert result["ok"] and result["audio_queued"]
+    expected = {"type": "user_activity", "interrupted_speech_id": "old-speech"}
+    if correlated:
+        expected["icebreaker_request_id"] = payload["request_id"]
+    assert mgr.websocket.sent[0] == expected
+    assert mgr.audio_resampler.cleared
+    assert result["speech_id"] != "old-speech"
+    await mgr.send_user_activity()
+    assert mgr.websocket.sent[-1] == {
+        "type": "user_activity", "interrupted_speech_id": result["speech_id"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_other_mirror_cannot_tag_its_interrupt_with_an_icebreaker_event():
+    from tests.unit.test_core_game_route_memory_contract import _make_manager
+    from utils.mirror_meta import build_mirror_meta
+
+    mgr = _make_manager()  # send_user_activity only accepts the original positional argument.
+    await mgr.mirror_assistant_speech(
+        "练习对白",
+        metadata=build_mirror_meta(
+            source="game_route", kind="soccer", session_id="round-1",
+            event={"source": "new_user_icebreaker", "kind": "icebreaker-line"},
+        ),
+        request_id="icebreaker-tts-1798400000000-abc123",
+        mirror_text=False, interrupt_audio=True,
+    )
+    assert mgr.user_activity == ["old-speech"]
+
+
+@pytest.mark.asyncio
 async def test_icebreaker_speak_coerces_numeric_false_options(monkeypatch):
     mgr = _FakeAppendContextManager()
     monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
@@ -1224,6 +1546,50 @@ async def test_icebreaker_route_end_clears_only_icebreaker_state(monkeypatch):
     assert result["state"]["icebreaker_active"] is False
     assert icebreaker_route_state._get_active_icebreaker_route_state("Lan") is None
     assert _get_active_game_route_state("Lan") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("stale_preference", [{}, {"i18n_language": "ko"}, {"language": "ko"}, {"lang": "ko"}])
+async def test_candy_end_restores_current_ui_language_without_overriding_conversation_preference(
+    monkeypatch, explicit, stale_preference,
+):
+    mgr = _FakeAppendContextManager()
+    mgr._user_language_explicit = explicit
+    mgr.user_language = "ja" if explicit else "zh-CN"
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    owner = {"lanlan_name": "Lan", "session_id": "icebreaker-day1-candy-active"}
+    started = await icebreaker_router.icebreaker_route_start(_FakeRequest({**owner, "render_language": "zh-CN"}))
+    assert started["ok"]
+    # An exiting renderer may still have an older preference than the live conversation.
+    result = await icebreaker_router.icebreaker_route_end(
+        _FakeRequest({**owner, "render_language": "en", **stale_preference})
+    )
+    assert result["ok"]
+    assert mgr.language_updates == []
+    assert mgr.render_language_updates == ["zh-CN", "en"]
+    assert mgr.user_language == ("ja" if explicit else "en")
+    assert mgr._user_language_explicit is explicit
+    # A duplicate end must not overwrite a later update to the live chat.
+    await icebreaker_router.icebreaker_route_end(_FakeRequest({**owner, "render_language": "ko"}))
+    assert mgr.render_language_updates == ["zh-CN", "en"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing", "stale", "other_route", "legacy"])
+async def test_only_the_matching_candy_exit_may_restore_language(monkeypatch, case):
+    mgr = _FakeAppendContextManager()
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    sid = "legacy" if case == "legacy" else "icebreaker-day1-candy-active"
+    icebreaker_route_state.activate_icebreaker_route("Lan", sid)
+    if case == "other_route":
+        monkeypatch.setattr(icebreaker_router, "is_external_route_locked", lambda *args, **kwargs: True)
+    requested = {"missing": "", "stale": "icebreaker-day1-candy-previous"}.get(case, sid)
+    await icebreaker_router.icebreaker_route_end(_FakeRequest({
+        "lanlan_name": "Lan", "session_id": requested, "render_language": "en", "i18n_language": "ja",
+    }))
+    assert mgr.render_language_updates == []
+    assert mgr.language_updates == []
 
 
 @pytest.mark.asyncio

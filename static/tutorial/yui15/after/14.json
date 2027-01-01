@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "嘘……纸背面好像有谁在敲门。",
+    "replies": [
+      "我猜，是鱼来找猫了。",
+      "（在纸角画一扇半开的小门）"
+    ],
+    "context": "刚才猜画，题目是鱼，悠怡先猜了猫。"
+  },
+  "zh-TW": {
+    "line": "噓……紙的背面好像有誰在敲門。",
+    "replies": [
+      "我猜，是魚來找貓了。",
+      "（在紙角畫一扇半開的小門）"
+    ],
+    "context": "剛才猜畫，題目是魚，悠怡先猜了貓。"
+  },
+  "en": {
+    "line": "Shh… I think someone’s knocking on the other side of the paper.",
+    "replies": [
+      "I bet it’s the fish looking for the cat.",
+      "(I draw a little half-open door in one corner.)"
+    ],
+    "context": "The drawing prompt was a fish, but Youyi’s first guess was a cat."
+  },
+  "ja": {
+    "line": "しっ……紙の裏から、トントンって。",
+    "replies": [
+      "きっと魚が猫に会いに来たんだよ。",
+      "（紙の隅に、少し開いた小さなドアを描く）"
+    ],
+    "context": "お題は魚で、ユーイは最初に猫と答えた。"
+  },
+  "ko": {
+    "line": "쉿…… 종이 뒤에서 누가 문을 똑똑 두드리나 봐.",
+    "replies": [
+      "물고기가 고양이를 찾아왔나 봐.",
+      "(종이 귀퉁이에 살짝 열린 작은 문을 그린다)"
+    ],
+    "context": "그림 주제는 물고기였는데, 유이는 처음에 고양이라고 했다."
+  },
+  "ru": {
+    "line": "Тсс… Кажется, с той стороны листа кто-то стучит.",
+    "replies": [
+      "Наверное, рыбка пришла к кошке в гости.",
+      "(Рисую в уголке приоткрытую дверцу.)"
+    ],
+    "context": "Темой рисунка была рыбка, а Юи сначала сказала «кошка»."
+  },
+  "es": {
+    "line": "Chis… Parece que llaman a la puerta al otro lado del papel.",
+    "replies": [
+      "Seguro que es el pez buscando al gato.",
+      "(Dibujo una puertecita entreabierta en una esquina.)"
+    ],
+    "context": "El tema del dibujo era un pez, pero Youyi primero dijo «gato»."
+  },
+  "pt": {
+    "line": "Psiu… Tem alguém batendo na porta do outro lado da folha.",
+    "replies": [
+      "Aposto que é o peixe procurando o gato.",
+      "(Desenho uma portinha entreaberta no canto.)"
+    ],
+    "context": "O tema do desenho era peixe, mas o primeiro palpite da Yui foi gato."
+  }
+}

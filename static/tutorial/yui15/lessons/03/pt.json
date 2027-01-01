@@ -1,0 +1,55 @@
+{
+  "title": "Prometo que não dou palpite!",
+  "intro": "Jogue uma partida com a Yui. Veja onde compartilhar a tela e ajustar a frequência das conversas. Quer ouvir a torcida ou os passos?",
+  "outro": "Pra jogar com calma, reduza a frequência em Ajustes, na aba Conversa. Você pode iniciar o compartilhamento de tela durante uma chamada.",
+  "steps": {
+    "mic": [
+      "Clique na seta ao lado do microfone",
+      "O microfone é pra chamadas. Aqui, só vamos abrir o menu."
+    ],
+    "showMic": [
+      "Compartilhamento de tela",
+      "Aqui você só vê o menu. O microfone fica desligado, a lista de dispositivos não aparece e a tela não é compartilhada."
+    ],
+    "closeMic": [
+      "Clique na seta de novo pra fechar",
+      "Só abrimos o menu. A tela não foi compartilhada."
+    ],
+    "star": [
+      "Clique na estrela de quatro pontas",
+      "Ela fica ao lado da Yui e abre o painel de atalhos."
+    ],
+    "proactive": [
+      "Veja “Bate-papo proativo”",
+      "Essa opção permite que ela puxe assunto."
+    ],
+    "settings": [
+      "Clique em “Ajustes” na parte de baixo",
+      "Abra os ajustes na parte de baixo do painel e procure a aba Conversa."
+    ],
+    "chat": [
+      "Abra a aba Conversa",
+      "Aqui você escolhe os assuntos e a frequência com que ela puxa papo."
+    ],
+    "few": [
+      "Frequência · Pouco",
+      "Com uma frequência menor, ela interrompe menos. Este passeio não muda os ajustes."
+    ],
+    "topics": [
+      "As patinhas marcam os assuntos ativos",
+      "Aqui, “Compartilhamento de tela” é um assunto. Você compartilha a tela na chamada."
+    ],
+    "back": [
+      "Feche os ajustes",
+      "Você pode voltar aqui quando quiser."
+    ],
+    "choice": [
+      "Ela só pode falar uma vez nesta partida",
+      "Escolha uma resposta e veja se ela cumpre a promessa."
+    ]
+  },
+  "labels": {
+    "cheer": "Torça por mim!",
+    "hush": "Psiu! Quero ouvir os passos."
+  }
+}

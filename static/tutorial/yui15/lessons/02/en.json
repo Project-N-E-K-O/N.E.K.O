@@ -1,0 +1,65 @@
+{
+  "title": "Mind Reader",
+  "intro": "Read the rules in the chat history, pat Youyi’s head and try Ideas. Only practice messages appear here.",
+  "outro": "Stuck for words? Try Ideas. Picking a reply in a regular chat sends it immediately.",
+  "steps": {
+    "openHistory": [
+      "Click the blue bar to see past messages",
+      "Read the two lines she just sent."
+    ],
+    "foldHistory": [
+      "Click the blue bar again to hide them",
+      "Your turn now."
+    ],
+    "toolMenu": [
+      "Open + or the props menu",
+      "Look for a little paw."
+    ],
+    "paw": [
+      "Pick up the Cat paw",
+      "Think of a sentence. No typing!"
+    ],
+    "pet": [
+      "Tap the top of her head with the paw",
+      "See if she can guess."
+    ],
+    "againPet": [
+      "One more pat?",
+      "Click the paw again to put it down."
+    ],
+    "pawDrop": [
+      "Let her guess",
+      "Click the paw again to put it down."
+    ],
+    "inspire": [
+      "Click Ideas for possible replies",
+      "Normally, picking one sends it. This is just practice."
+    ],
+    "choice": [
+      "Did she guess right?",
+      "Pick a reply."
+    ],
+    "mindRule": [
+      "Think of a sentence",
+      "No typing. See what she guesses."
+    ],
+    "noTarget": [
+      "Youyi is out of reach",
+      "Try again when her whole face is visible."
+    ],
+    "readRules": [
+      "Two rules for reading minds",
+      "Pet my head and I can read your mind. Don’t tell me. Let me guess!"
+    ],
+    "inspireFull": [
+      "Click GalGame Mode to see replies",
+      "Normally, picking one sends it. This is just practice."
+    ]
+  },
+  "labels": {
+    "mind": "Pet my head and I can read your mind.",
+    "guess": "Don’t tell me. Let me guess!",
+    "A": "Isn’t that what you were thinking?",
+    "B": "So what am I thinking now?"
+  }
+}

@@ -136,6 +136,11 @@
         ['fist-primary-icon.png', 'fist-secondary-icon.png']
     ].map(group => group.map(iconStickerPath));
 
+    // 不同道具在各自的目录里都有 primary-icon.png。使用贴纸库里的完整标识区分形态。
+    const STICKER_NAME_KEYS = new Map(STICKER_LIBRARY_ITEMS
+        .flatMap(stickerLibraryFiles)
+        .map(file => [iconStickerPath(file), 'cardExport.stickerNames.' + file.replace(/\.\w+$/, '')]));
+
     // 贴纸格上「切换形态」：登记表 swap（占位，插进页面后 NekoIcons.hydrate 填）
     const STICKER_VARIANT_ICON = '<svg class="nk-icon nk-icon--sm" data-nk-icon="swap" aria-hidden="true"></svg>';
 
@@ -689,6 +694,13 @@
         // 初始化 PIXI（如果尚未初始化），启用 preserveDrawingBuffer 以便截图
         if (!window.live2dManager.pixi_app) {
             await window.live2dManager.initPIXI('live2d-canvas', 'live2d-container', {
+                // The card owns its 3:4 canvas. Host-window resizing also
+                // multiplies model.scale, clipping the portrait before composition.
+                ...(!isEmbedMode && {
+                    resizeMode: 'fixed',
+                    width: CARD_BASE_WIDTH,
+                    height: CARD_BASE_HEIGHT
+                }),
                 preserveDrawingBuffer: !isEmbedMode,
                 resolution: isEmbedMode
                     ? Math.max(1, Math.min(1.5, window.devicePixelRatio || 1))
@@ -712,6 +724,15 @@
         if (model && isEmbedMode) {
             frameLive2DModelForEmbed(window.live2dManager);
         } else if (model) {
+            // applyModelSettings derives its default scale from the desktop.
+            // Fit that initial scale only, before the user starts composing.
+            const desktopScale = Math.min(0.5, window.innerHeight * 0.75 / 7000, window.innerWidth * 0.6 / 7000);
+            const untouched = composition.scale === 100 && composition.rotation === 0 &&
+                composition.offsetX === 0 && composition.offsetY === 0;
+            if (untouched && model.scale.x === desktopScale && model.scale.y === desktopScale &&
+                Number.isFinite(model.height) && model.height > CARD_BASE_HEIGHT) {
+                model.scale.set(desktopScale * CARD_BASE_HEIGHT / model.height);
+            }
             const screen = window.live2dManager.pixi_app.renderer.screen;
             model.anchor.set(0.5, 0.5);
             model.x = screen.width / 2;
@@ -1965,16 +1986,22 @@
         return AVATAR_TOOL_STICKER_PATH_BY_FILE[file] || `/static/icons/${file}`;
     }
 
-    function getStickerLibraryVariants(itemConfig) {
-        if (typeof itemConfig === 'string') return [iconStickerPath(itemConfig)];
-        const files = Array.isArray(itemConfig?.variants) && itemConfig.variants.length
+    function stickerLibraryFiles(itemConfig) {
+        if (typeof itemConfig === 'string') return [itemConfig];
+        return Array.isArray(itemConfig?.variants) && itemConfig.variants.length
             ? itemConfig.variants
             : [itemConfig?.file].filter(Boolean);
-        return files.map(iconStickerPath);
+    }
+
+    function setStickerImage(img, src) {
+        const key = STICKER_NAME_KEYS.get(src) || 'cardExport.sticker';
+        img.alt = t(key, t('cardExport.sticker', '贴纸'));
+        img.setAttribute('data-i18n-alt', key);
+        img.src = src;
     }
 
     function createStickerLibraryItem(itemConfig) {
-        const variants = getStickerLibraryVariants(itemConfig);
+        const variants = stickerLibraryFiles(itemConfig).map(iconStickerPath);
         let activeVariantIndex = 0;
         const item = document.createElement('div');
         item.className = 'sticker-item' + (variants.length > 1 ? ' sticker-variant-item' : '');
@@ -1985,8 +2012,9 @@
 
         const syncPreview = () => {
             const src = variants[activeVariantIndex] || variants[0];
-            img.src = src;
-            img.alt = src.split('/').pop().replace(/\.\w+$/, '');
+            setStickerImage(img, src);
+            item.setAttribute('aria-label', img.alt);
+            item.setAttribute('data-i18n-aria', img.getAttribute('data-i18n-alt'));
             item.dataset.stickerSrc = src;
         };
         syncPreview();
@@ -2100,7 +2128,7 @@
         item.className = 'sticker-item sticker-custom' + (temporary ? ' sticker-temporary' : '');
 
         const img = document.createElement('img');
-        img.src = dataUrl;
+        setStickerImage(img, dataUrl);
         img.draggable = false;
         item.appendChild(img);
 
@@ -2212,7 +2240,7 @@
         const layerInsertIndex = getStickerInsertIndexForCurrentLayer();
 
         const el = document.createElement('img');
-        el.src = src;
+        setStickerImage(el, src);
         el.className = 'sticker-placed';
         el.draggable = false;
         el.dataset.stickerId = id;
@@ -2284,7 +2312,7 @@
         const nextSrc = s ? getNextStickerVariant(s.src) : '';
         if (!s || !nextSrc) return;
         s.src = nextSrc;
-        if (s.imgEl) s.imgEl.src = nextSrc;
+        if (s.imgEl) setStickerImage(s.imgEl, nextSrc);
         updateStickerVariantControl(s);
         refreshLayerPanel();
     }
@@ -2923,7 +2951,7 @@
 
         const thumb = document.createElement('img');
         thumb.className = 'layer-item-thumb';
-        thumb.src = s.src;
+        setStickerImage(thumb, s.src);
         thumb.draggable = false;
 
         const name = document.createElement('span');

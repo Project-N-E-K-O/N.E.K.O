@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; base-uri 'none'">
+<link rel="icon" href="data:,">
+<title>N.E.K.O.</title>
+<style><!--UI--></style>
+<style><!--STYLE--></style>
+</head>
+<body>
+<!--ICONS-->
+<div class="sky" aria-hidden="true"><canvas id="platform"></canvas></div>
+<main>
+  <header>
+    <canvas id="lamp" width="392" height="320" aria-hidden="true"></canvas>
+    <div class="heading">
+      <p class="cap"><span>N.E.K.O.</span><i></i><span data-label="lead"></span></p>
+      <h1 data-label="title"></h1>
+      <p class="hint" data-label="hint"></p>
+    </div>
+    <label class="switch">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c-5 5-5 13 0 18M12 3c5 5 5 13 0 18"/></svg>
+      <select id="language"></select>
+      <svg class="icon down" aria-hidden="true"><use href="#arrow"/></svg>
+    </label>
+  </header>
+  <div class="shelf">
+    <section class="ticket paper" aria-labelledby="storyTitle" id="ticket">
+      <div class="print" aria-hidden="true">
+        <span id="number"></span><span class="orbit"></span><span class="spark"></span>
+        <img width="906" height="567" alt="" id="yui">
+      </div>
+      <div class="words" aria-live="polite" aria-atomic="true">
+        <div class="strip">
+          <span id="day"></span>
+          <span class="language-note"><svg class="icon" aria-hidden="true"><use href="#wave"/></svg><span id="sound"></span></span>
+        </div>
+        <h2 id="storyTitle"></h2>
+        <p id="hook"></p>
+        <p id="lesson"></p>
+      </div>
+      <div class="rip" aria-hidden="true"></div>
+      <nav class="play">
+        <button id="prevDay" class="nk-btn nk-btn--secondary"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+        <a id="open" class="nk-btn nk-btn--primary nk-btn--lg"><svg class="icon" aria-hidden="true"><use href="#paw"/></svg><span data-label="start"></span></a>
+        <button id="nextDay" class="nk-btn nk-btn--secondary"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+      </nav>
+    </section>
+    <section class="menu paper" aria-labelledby="title">
+      <div class="intro"><h2 id="title" data-label="episodes"></h2><span data-label="choose"></span></div>
+      <div class="weeks">
+        <section aria-labelledby="w1"><h3 id="w1" data-label="firstWeek"></h3><div id="weekOne"></div></section>
+        <section aria-labelledby="w2"><h3 id="w2" data-label="secondWeek"></h3><div id="weekTwo"></div></section>
+      </div>
+      <div id="finale"></div>
+    </section>
+  </div>
+  <footer>
+    <a id="meet"><svg aria-hidden="true" class="icon"><use href="#paw"/></svg><span data-label="meet"></span></a>
+    <a id="guide"><span data-label="guide"></span><svg class="icon" aria-hidden="true"><use href="#go"/></svg></a>
+    <a id="voices"><svg class="icon" aria-hidden="true"><use href="#headphones"/></svg><span data-label="screening"></span></a>
+  </footer>
+</main>
+<script><!--LANTERN--></script>
+<script><!--BOOT--></script>
+<script><!--STATION--></script>
+</body>
+</html>
