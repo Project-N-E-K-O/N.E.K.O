@@ -527,7 +527,7 @@ test('invalidating a pending resource confirmation prevents stale progress and p
 for (const [label, detail, expectedValue, expectedText] of [
     ['known size', { phase: 'downloading', resource: 'campp', downloaded_bytes: 12500000, total_bytes: 25000000, attempt: 1 }, .5, /12\.5 \/ 25\.0 MB.*50\.0%/],
     ['unknown size', { phase: 'downloading', resource: 'silero', downloaded_bytes: 12500000, total_bytes: null, attempt: 1 }, null, /12\.5 MB downloaded/],
-    ['retry', { phase: 'downloading', resource: 'campp', downloaded_bytes: 1000000, total_bytes: 25000000, attempt: 2 }, .04, /4\.0%.*Retry 2/],
+    ['retry', { phase: 'downloading', resource: 'campp', downloaded_bytes: 1000000, total_bytes: 25000000, attempt: 2 }, .04, /4\.0%/],
     ['verification', { phase: 'verifying', resource: 'campp', downloaded_bytes: 25000000, total_bytes: 25000000 }, null, null],
     ['invalid byte count', { phase: 'downloading', resource: 'campp', downloaded_bytes: -1, total_bytes: 25000000 }, null, null]
 ]) {
@@ -552,6 +552,7 @@ for (const [label, detail, expectedValue, expectedText] of [
             const info = h.elements.get('voice-identity-resource-download-info');
             assert.equal(info.hidden, expectedText === null);
             if (expectedText) assert.match(info.textContent, expectedText);
+            assert.equal(h.elements.get('voice-identity-resource-attempt').textContent, label === 'retry' ? 'Retry 2' : '');
             if (label === 'unknown size') assert.doesNotMatch(info.textContent, /%/);
         } finally { finish.resolve({ state: 'succeeded' });await pending; }
         assert.equal(h.elements.get('voice-identity-resource-progress-panel').hidden, true);

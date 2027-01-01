@@ -82,7 +82,7 @@ async def _run_serialized_in_worker(lock: asyncio.Lock, func, /, *args, **kwargs
 
 @router.get("/seven-day-tutorial/state")
 async def get_seven_day_tutorial_state():
-    """Return the authoritative Day 1-7 tutorial progress."""
+    """Return the authoritative 15-day tutorial progress."""
     # This GET also needs to move out of the loop, for two reasons:
     # 1) It is not read-only — if the store is not initialized, load_seven_day_tutorial_store calls
     #    _migrate_legacy_tutorial_state, which performs an atomic_write_json with fsync
@@ -100,7 +100,7 @@ async def get_seven_day_tutorial_state():
 
 @router.put("/seven-day-tutorial/state")
 async def put_seven_day_tutorial_state(request: Request):
-    """Replace the Day 1-7 tutorial progress after a verified local mutation."""
+    """Replace the 15-day tutorial progress after a verified local mutation."""
     payload = await _read_json_object(request)
     validation_error = _validate_local_mutation_request(request, payload=payload)
     if validation_error is not None:

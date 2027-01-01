@@ -80,7 +80,15 @@ def clean_icebreaker_interpreter_reply(raw: Any) -> str:
     return trim_icebreaker_token_text(reply, ICEBREAKER_FREE_TEXT_REPLY_MAX_TOKENS)
 
 
-def parse_icebreaker_free_text_decision(raw: Any) -> Dict[str, str]:
+_CANDY_OPENING_ACTIONS = {
+    "eyes_shut": ("choose", "A"),
+    "count_to_three": ("choose", "B"),
+    "ask": ("respond_and_keep_options", ""),
+    "chat": ("release", ""),
+}
+
+
+def parse_icebreaker_free_text_decision(raw: Any, *, candy_opening: bool = False) -> Dict[str, str]:
     text = strip_json_fence(str(raw or ""))
     payload: dict[str, Any] = {}
     try:
@@ -92,8 +100,19 @@ def parse_icebreaker_free_text_decision(raw: Any) -> Dict[str, str]:
                 payload = json.loads(extracted)
             except Exception:
                 payload = {}
-    if not isinstance(payload, dict):
+    # A cached naming response used the same A choice. Never replay it
+    # as a hiding place or carry its user-supplied name into a reply.
+    if not isinstance(payload, dict) or "seat_name" in payload:
         payload = {}
+
+    if candy_opening:
+        # Do not interpret a stale action/choice pair as a fresh instruction.
+        intent = payload.get("intent")
+        mapped = _CANDY_OPENING_ACTIONS.get(intent) if isinstance(intent, str) else None
+        if mapped and set(payload) == {"intent", "reply"} and isinstance(payload["reply"], str):
+            payload = {"action": mapped[0], "choice": mapped[1], "reply": payload["reply"]}
+        else:
+            payload = {}
 
     action = str(payload.get("action") or "").strip()
     choice = str(payload.get("choice") or "").strip().upper()

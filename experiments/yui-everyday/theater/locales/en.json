@@ -1,0 +1,25 @@
+{
+  "collection": "Built-in story",
+  "source": "Chinese original",
+  "summary": "Preview",
+  "stories": {
+    "story_a400cd1c2783": {
+      "title": "Yanhui’s 19th Delivery",
+      "background": "Snow lashes the windows of the Yanhui forge. Your first solo job is to deliver an old, unsharpened sword to a friend beyond the frontier. The horses are saddled. Do you take the long, safe post road or cut through the blizzard over the pass? Only your guide knows the sword’s past.",
+      "player_identity": "You’re a new guard at the Yanhui Escort Agency, eager to prove yourself and learn the rules of the road.",
+      "catgirl_identity": "{{name}}, an apprentice swordsmith, is your guide. She seems aloof, but her heart is in the right place. Agency rules let her give you only a few hints."
+    },
+    "story_ccc0763441e3": {
+      "title": "The Cat Lantern at Platform’s End",
+      "background": "The old station in Mist Harbor closes next month. On your first night shift, rain drums on the roof of the lost and found. Behind the counter, a cat-eared attendant polishes a signal lamp that won’t light. She’s been waiting ten years for someone. You’re the first to hear her out.",
+      "player_identity": "You’re the station’s new night attendant.",
+      "catgirl_identity": "{{name}} won’t leave the lost and found. The conductor who looked after her vanished ten years ago. She thinks he’s alive, perhaps caught in a rift in time."
+    },
+    "story_neon_rebuild_ea2e45dab7": {
+      "title": "Cat Ears Rebuilt Under Neon",
+      "background": "In the sunless undercity, neon signs hiss in the acid rain. You find a wrecked prototype android in a trash heap and spend your savings on parts. After weeks in your cramped workshop, the coolant hum steadies. Red turns to green. Her electronic eyes are about to open.",
+      "player_identity": "You’re a skilled hacker who repairs cybernetic limbs. Money is scarce, but there are lines you won’t cross.",
+      "catgirl_identity": "{{name}} plays Zero, a curious cat-eared prototype missing her core memories. She carries combat code the corporations fear. Strong emotions can overheat her core."
+    }
+  }
+}

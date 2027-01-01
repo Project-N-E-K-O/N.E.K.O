@@ -14,6 +14,9 @@ if ! command -v uv &> /dev/null; then
   exit 1
 fi
 
+# Verify and unpack tutorial audio before handing off to the workspace build.
+uv run --no-sync python -I -X utf8 "$SCRIPT_DIR/scripts/tutorial_audio.py"
+
 # --- 0. Built-in PNGTuber models ---
 uv run --no-sync python "$SCRIPT_DIR/scripts/unpack_builtin_pngtuber.py"
 
@@ -62,6 +65,7 @@ for project in plugin-manager react-neko-chat app-shell; do
     exit 1
   fi
 done
+export NEKO_TUTORIAL_AUDIO_READY=1
 npm run build
 
 PM_DIST="$SCRIPT_DIR/frontend/plugin-manager/dist"

@@ -1,0 +1,81 @@
+{
+  "title": "Un rincón de la ventana",
+  "intro": "¿A qué hora sale el tren hacia el mar? En la aplicación de escritorio, mueve el avatar Live2D al borde para ver el horario.",
+  "outro": "El tren sale de la Estación Sur a las 9:40. Para dejar espacio en el escritorio, ve a «Ajustes → Avatar → Asomarse por el borde». Los cambios se conservan.",
+  "steps": {
+    "star": [
+      "Pulsa la estrella de cuatro puntas",
+      "Pasa el cursor sobre el avatar para ver el menú rápido."
+    ],
+    "settings": [
+      "Abre «Ajustes»",
+      "Pulsa el engranaje del menú rápido."
+    ],
+    "avatar": [
+      "Elige «Avatar»",
+      "Busca «Asomarse por el borde» en la ventana de ajustes."
+    ],
+    "enable": [
+      "Prueba «Asomarse por el borde»",
+      "Activa la opción si quieres probarla. Puedes omitir este paso y seguir escuchando sin cambiar nada."
+    ],
+    "unlock": [
+      "Comprueba el bloqueo",
+      "Si «Bloquear y atenuar al pasar el cursor» está activado, puedes desactivarlo para traerla de vuelta o dejarlo como está."
+    ],
+    "close": [
+      "Cierra los ajustes",
+      "Pulsa × para volver al escritorio. Fíjate en la última columna del horario."
+    ],
+    "drag": [
+      "Arrastra el avatar hacia la derecha",
+      "Suéltalo a media altura en el borde derecho de la pantalla. Espera a que se asome."
+    ],
+    "notMoved": [
+      "Veamos el horario",
+      "Aún no se ha asomado. Revisa el ajuste del borde, el bloqueo y el modo sigiloso. La historia continúa."
+    ],
+    "unavailable": [
+      "Solo para Live2D en la aplicación de escritorio",
+      "Aquí no se puede practicar este movimiento. Mira la hora en la nota y escucha a Youyi."
+    ],
+    "choice": [
+      "¿Ya ves la hora de salida?",
+      "Puedes dejar las orejitas ahí o pedirle que vuelva."
+    ],
+    "pull": [
+      "Tráela de vuelta",
+      "Arrastra su cara desde el borde hacia el centro de la pantalla y suéltala."
+    ],
+    "stillAtEdge": [
+      "No se ha detectado el regreso",
+      "Si no se mueve, desbloquea el avatar o desactiva «Bloquear y atenuar al pasar el cursor» antes de arrastrarlo hacia dentro."
+    ]
+  },
+  "labels": {
+    "stay": "Ya veo bien. Las orejitas pueden quedarse.",
+    "back": "Ya terminé. Puedes volver."
+  },
+  "trip": {
+    "title": "¡Vamos al mar!",
+    "headings": [
+      "Plan",
+      "Lugar",
+      "Hora"
+    ],
+    "rows": [
+      [
+        "Sale el tren",
+        "Estación Sur\nAndén 3"
+      ],
+      [
+        "Paseo costero",
+        "Muelle pesquero"
+      ],
+      [
+        "Puesta de sol",
+        "Faro blanco"
+      ]
+    ]
+  }
+}

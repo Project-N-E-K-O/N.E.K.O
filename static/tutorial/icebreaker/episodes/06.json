@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "喝口水吧……糟了，这么轻，是不是只有杯子听见了？",
+        "pose": "lean",
+        "replies": [
+          "（凑近一点）我也听见了。",
+          "它说它不渴。你又对着它说啦！"
+        ]
+      },
+      "B": {
+        "line": "对不起嘛……等等，你装的本来就是气泡水吧？",
+        "pose": "peek",
+        "replies": [
+          "（学水杯）冤枉啊，我装的可是白开水！",
+          "（学水杯）被你发现了，其实我在鼓掌。"
+        ]
+      },
+      "AA": {
+        "line": "你凑这么近……我、我只说得出两个字了。",
+        "pose": "blush",
+        "replies": [
+          "好啊，两个字就够。",
+          "（举起杯子）让它替你说。"
+        ]
+      },
+      "AB": {
+        "line": "哎，又叫错了。那……水杯旁边那位？",
+        "pose": "aside",
+        "replies": [
+          "在呢，直接说就好。",
+          "（学水杯）那位正忙，我来转告。"
+        ]
+      },
+      "BA": {
+        "line": "我把白开水吓成汽水了？那我不喊了，轻轻敲一下？",
+        "pose": "surprise",
+        "replies": [
+          "敲一下就好，别催第二遍。",
+          "（学水杯）我怕痒，敲桌子吧。"
+        ]
+      },
+      "BB": {
+        "line": "嘿，头一回喊喝水还有掌声！能再来一嗓子吗？",
+        "pose": "bounce",
+        "replies": [
+          "来，像喊开饭那样喊我！",
+          "小声点，我想听气泡鼓掌。"
+        ]
+      },
+      "AAA": {
+        "line": "一起……咦，我明明想说「喝水」的。",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "你那只说「喝」，我这只说「水」。碰一下就齐啦！",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "喝口水吧。嘿，这回连杯子都知道我在叫你了。",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "那就麻烦你悄悄往那位手边挪挪，先别出声。",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "就一下。第二下嘛……我把爪子揣起来，省得它不听话。",
+        "pose": "nod"
+      },
+      "BAB": {
+        "line": "换成敲桌子……怎么听着像我在催菜呀？",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "喝水啦！……奇怪，怎么把我自己喊饿了？",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "喝口水吧……听，最小的那个泡也在拍手呢。",
+        "pose": "listen"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "喝口水吧……啊，這麼小聲，會不會只有杯子聽到？",
+        "pose": "lean",
+        "replies": [
+          "（湊近一點）我也聽到了。",
+          "它說它不渴。妳又對著它講啦！"
+        ]
+      },
+      "B": {
+        "line": "對不起嘛……等等，你裡面裝的本來就是氣泡水吧？",
+        "pose": "peek",
+        "replies": [
+          "（學水杯）冤枉啊，我裝的是白開水耶！",
+          "（學水杯）被妳發現了，其實我在拍手。"
+        ]
+      },
+      "AA": {
+        "line": "你靠這麼近……我、我只能講兩個字了。",
+        "pose": "blush",
+        "replies": [
+          "好啊，兩個字就夠了。",
+          "（舉起杯子）讓它幫妳說。"
+        ]
+      },
+      "AB": {
+        "line": "哎呀，又叫錯了。那……水杯旁邊那位？",
+        "pose": "aside",
+        "replies": [
+          "有！直接跟我說就好。",
+          "（學水杯）那位在忙，我幫妳轉告。"
+        ]
+      },
+      "BA": {
+        "line": "我把白開水嚇成汽水了喔？那我改成輕輕敲一下？",
+        "pose": "surprise",
+        "replies": [
+          "敲一下就好，不用催第二次喔。",
+          "（學水杯）我怕癢，敲桌子啦。"
+        ]
+      },
+      "BB": {
+        "line": "第一次叫人喝水還有掌聲耶！可以再喊一次嗎？",
+        "pose": "bounce",
+        "replies": [
+          "來，用喊「吃飯囉」的聲音叫我！",
+          "小聲一點，我想聽泡泡拍手。"
+        ]
+      },
+      "AAA": {
+        "line": "一起……咦，我明明想說「喝水」的。",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "你那杯說「喝」，我這杯說「水」。碰一下就湊齊啦！",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "喝口水吧。嘿，這次連杯子都知道我在叫你囉。",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "那麻煩你偷偷往那位手邊挪一點，先別出聲喔。",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "就一下。第二下嘛……我把爪子收好，免得它不聽話。",
+        "pose": "nod"
+      },
+      "BAB": {
+        "line": "改敲桌子……怎麼好像我在催人上菜啊？",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "喝水囉！……奇怪，怎麼喊一喊，我自己餓了？",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "喝口水吧……你聽，最小的那顆泡泡也在拍手耶。",
+        "pose": "listen"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "Have a sip of water… Oops, was that so soft only the glass heard me?",
+        "pose": "lean",
+        "replies": [
+          "(I lean a little closer.) I heard you, too.",
+          "It says it isn’t thirsty. You’re talking to the glass again!"
+        ]
+      },
+      "B": {
+        "line": "Sorry… Wait a minute. Weren’t you full of sparkling water to begin with?",
+        "pose": "peek",
+        "replies": [
+          "(As the glass) I was plain old tap water, I swear!",
+          "(As the glass) You got me. I was actually clapping."
+        ]
+      },
+      "AA": {
+        "line": "With you this close… I can only get two words out.",
+        "pose": "blush",
+        "replies": [
+          "Two words will do just fine.",
+          "(I lift the glass.) Let it do the talking."
+        ]
+      },
+      "AB": {
+        "line": "Oh, wrong one again. Um… the person next to the glass?",
+        "pose": "aside",
+        "replies": [
+          "Right here. Go ahead.",
+          "(As the glass) They’re busy. I’ll pass it on."
+        ]
+      },
+      "BA": {
+        "line": "I scared the bubbles into plain water? Okay, no yelling. How about one little tap?",
+        "pose": "surprise",
+        "replies": [
+          "One tap’s plenty. No second reminders.",
+          "(As the glass) I’m ticklish. Tap the table."
+        ]
+      },
+      "BB": {
+        "line": "My first round of applause for yelling “Drink up!” Can I do it again?",
+        "pose": "bounce",
+        "replies": [
+          "Go on, call me like it’s dinnertime!",
+          "Keep it down. I wanna hear the bubbles clap."
+        ]
+      },
+      "AAA": {
+        "line": "Join me… Huh. I meant to say “Drink up.”",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Yours can say “drink” and mine can say “up.” One clink and we’ve got it!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Have a sip of water. Heh, even the glass knows I’m talking to you this time.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Then scoot a little closer to their hand, would you? Nice and quiet.",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "Just one. I’ll tuck my paw away in case it gets any ideas about a second.",
+        "pose": "nod"
+      },
+      "BAB": {
+        "line": "Tapping on the table… Why does it sound like I’m asking where my dinner is?",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "Come and get your water! …How did I just make myself hungry?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Have a sip… Listen. Even the tiniest bubble’s clapping.",
+        "pose": "listen"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "お水、飲んでね……あっ、小さすぎてコップにしか聞こえなかったかな？",
+        "pose": "lean",
+        "replies": [
+          "（少し近づく）こっちにも聞こえたよ。",
+          "のど渇いてないって。またコップに言ってるよ！"
+        ]
+      },
+      "B": {
+        "line": "ごめんね……って、もともと中身、炭酸水だったんじゃないの？",
+        "pose": "peek",
+        "replies": [
+          "（コップの声で）心外だなあ、ただの水だよ！",
+          "（コップの声で）バレた？ほんとは拍手してたんだ。"
+        ]
+      },
+      "AA": {
+        "line": "そんなに近くに来たら……も、もう、ひとことしか言えないよ。",
+        "pose": "blush",
+        "replies": [
+          "うん、ひとことでいいよ。",
+          "（コップを掲げる）代わりに言ってもらおう。"
+        ]
+      },
+      "AB": {
+        "line": "あちゃ、また間違えた。じゃあ……そこの、コップのお隣の方？",
+        "pose": "aside",
+        "replies": [
+          "はーい。普通に言っていいよ。",
+          "（コップの声で）今忙しいって。伝えとくよ。"
+        ]
+      },
+      "BA": {
+        "line": "びっくりして炭酸水になっちゃったの？もう大声出さないから、軽くコンってしてもいい？",
+        "pose": "surprise",
+        "replies": [
+          "一回だけね。何度も急かさないでね。",
+          "（コップの声で）くすぐったいから、机にして！"
+        ]
+      },
+      "BB": {
+        "line": "へへっ、お水飲んでって言って拍手もらったの、初めて！もうひと声、いい？",
+        "pose": "bounce",
+        "replies": [
+          "うん！ごはんだよーって呼ぶみたいに！",
+          "小声でね。泡の拍手、聞いてみたいから。"
+        ]
+      },
+      "AAA": {
+        "line": "一緒に……あれ？「飲んで」って言うつもりだったのに。",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "そっちのコップが「かん」、こっちが「ぱい」。合わせたら、かんぱい！",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "お水、飲んでね。ふふっ、今度は誰に言ったか、コップにもわかったよね。",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "じゃ、そーっとその人の手元まで行ってくれる？まだ声はかけないでね。",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "うん、一回だけ。二回目は……手、しまっとこ。勝手に動くと困るから。",
+        "pose": "nod"
+      },
+      "BAB": {
+        "line": "机をコンコン……なんか私、ごはんまだですかって催促してるみたい。",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "お水だよーっ！……おかしいな、自分で呼んで自分でおなかすいちゃった。",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "お水、飲んでね……ほら、いちばん小さな泡もパチパチしてるよ。",
+        "pose": "listen"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "물 한 모금 할래? …앗, 너무 작아서 컵만 들었나?",
+        "pose": "lean",
+        "replies": [
+          "(바짝 다가간다) 나도 들었어.",
+          "얜 안 목마르대. 또 컵한테 말했지!"
+        ]
+      },
+      "B": {
+        "line": "미안해… 잠깐, 원래 탄산수 담고 있던 거 아냐?",
+        "pose": "peek",
+        "replies": [
+          "(물컵 목소리로) 억울해! 난 맹물인데!",
+          "(물컵 목소리로) 들켰네. 사실 박수 친 거야."
+        ]
+      },
+      "AA": {
+        "line": "그렇게 가까이 오면… 나, 나 딱 두 마디밖에 못 해.",
+        "pose": "blush",
+        "replies": [
+          "응, 두 마디면 돼.",
+          "(컵을 든다) 얘한테 대신 말해 달라고 해."
+        ]
+      },
+      "AB": {
+        "line": "앗, 또 잘못 불렀네. 그럼… 물컵 옆에 계신 분?",
+        "pose": "aside",
+        "replies": [
+          "여기 있어. 그냥 말하면 돼.",
+          "(물컵 목소리로) 지금 바쁘대. 내가 전할게."
+        ]
+      },
+      "BA": {
+        "line": "내가 맹물을 탄산수로 만들어 버렸어? 그럼 살짝 한 번만 두드릴까?",
+        "pose": "surprise",
+        "replies": [
+          "응, 한 번만. 두 번씩 재촉하진 마.",
+          "(물컵 목소리로) 나 간지러워. 책상을 쳐 줘."
+        ]
+      },
+      "BB": {
+        "line": "물 마시라고 외쳤더니 박수까지! 한 번 더 외쳐도 돼?",
+        "pose": "bounce",
+        "replies": [
+          "응! 밥 먹으라고 부르듯이 불러 줘!",
+          "작게 말해 줘. 거품이 박수 치는 소리 듣게."
+        ]
+      },
+      "AAA": {
+        "line": "같이 마셔… 어? 분명 ‘물 마셔’라고 하려던 건데.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "네 컵이 ‘물’, 내 컵이 ‘마셔’. 짠 하면 딱 맞네!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "물 한 모금 할래? 히히, 이번엔 컵도 내가 널 부른 줄 알아.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "그럼 그분 손 닿는 데로 살짝만 가 줘. 아직은 말 걸지 말고.",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "딱 한 번. 또 두드릴까 봐 앞발은 쏙 감춰 뒀지.",
+        "pose": "nod"
+      },
+      "BAB": {
+        "line": "책상을 두드리니까… 꼭 음식 빨리 달라고 조르는 것 같잖아?",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "물 마셔! …어라, 왜 내가 배고파졌지?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "물 한 모금 할래? …들어 봐, 제일 작은 거품도 손뼉 치네.",
+        "pose": "listen"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "Попей водички… Ой, так тихо, что меня один стакан услышал?",
+        "pose": "lean",
+        "replies": [
+          "(Наклоняюсь поближе.) Мне тоже слышно.",
+          "Он говорит, что пить не хочет. Ты опять к нему!"
+        ]
+      },
+      "B": {
+        "line": "Ой, прости… Погоди-ка, да в тебе небось газировка!",
+        "pose": "peek",
+        "replies": [
+          "(Голосом стакана.) Клевета! Я с обычной водой!",
+          "(Голосом стакана.) Раскусила! Я вообще-то аплодирую."
+        ]
+      },
+      "AA": {
+        "line": "Ты так близко… Я теперь только два слова могу выговорить.",
+        "pose": "blush",
+        "replies": [
+          "Давай. Двух хватит.",
+          "(Поднимаю стакан.) Пусть он скажет за тебя."
+        ]
+      },
+      "AB": {
+        "line": "Ой, опять перепутала. Тогда… Кто там рядом со стаканом?",
+        "pose": "aside",
+        "replies": [
+          "Я тут, говори прямо мне.",
+          "(Голосом стакана.) Сейчас некогда. Я передам."
+        ]
+      },
+      "BA": {
+        "line": "Я так напугала воду, что она стала газировкой? Может, тихонько постучать?",
+        "pose": "surprise",
+        "replies": [
+          "Один раз. Второй раз не подгоняй.",
+          "(Голосом стакана.) Я щекотки боюсь! Стучи по столу."
+        ]
+      },
+      "BB": {
+        "line": "Мне ещё ни разу за «Пей воду!» не хлопали! Можно я ещё разок крикну?",
+        "pose": "bounce",
+        "replies": [
+          "Давай! Зови меня, как к обеду!",
+          "Потише, я хочу послушать, как хлопают пузырьки."
+        ]
+      },
+      "AAA": {
+        "line": "Давай вместе… Ой, я же хотела сказать «Пей воду»!",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Твой говорит «пей», мой — «воду». Чокнемся, и получится целая фраза!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Попей водички. Ну вот, теперь даже стакан понял, что я к тебе.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Тогда уж пододвиньтесь поближе, прямо под руку. Только тихонько!",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "Один так один. А чтобы лапка второй раз сама не стукнула, я её спрячу.",
+        "pose": "nod"
+      },
+      "BAB": {
+        "line": "Если постучать по столу… Звучит так, будто я обед требую.",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "Воду пить пора! …Странно, а почему я теперь есть хочу?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Попей водички… Слышишь? Даже самый маленький пузырёк хлопает.",
+        "pose": "listen"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "Bebe un poquito de agua… Ay, ¿lo dije tan bajito que solo me oyó el vaso?",
+        "pose": "lean",
+        "replies": [
+          "(Me acerco un poquito.) Yo también te oí.",
+          "Dice que no tiene sed. ¡Se lo volviste a decir a él!"
+        ]
+      },
+      "B": {
+        "line": "Perdón… Un momento. Tú ya traías agua con gas, ¿verdad?",
+        "pose": "peek",
+        "replies": [
+          "(Haciendo de vaso) ¡Qué va! ¡Era agua sin gas!",
+          "(Haciendo de vaso) Me descubriste. Estaba aplaudiendo."
+        ]
+      },
+      "AA": {
+        "line": "Es que… si te acercas tanto, a mí solo me salen dos palabras.",
+        "pose": "blush",
+        "replies": [
+          "Con dos me basta.",
+          "(Levanto el vaso.) Que hable por ti."
+        ]
+      },
+      "AB": {
+        "line": "Ay, me equivoqué otra vez. A ver… ¿quién está al lado del vaso?",
+        "pose": "aside",
+        "replies": [
+          "Aquí estoy. Dímelo a mí.",
+          "(Haciendo de vaso) Ahora no puede. ¿Le doy el mensaje?"
+        ]
+      },
+      "BA": {
+        "line": "¿Le saqué gas al agua del susto? Ya no grito. ¿Y si doy un golpecito suave?",
+        "pose": "surprise",
+        "replies": [
+          "Solo uno. No hace falta insistir.",
+          "(Haciendo de vaso) Tengo cosquillas. Mejor toca la mesa."
+        ]
+      },
+      "BB": {
+        "line": "¡Nunca me habían aplaudido por pedirte que bebieras agua! ¿Lo grito otra vez?",
+        "pose": "bounce",
+        "replies": [
+          "¡Como si me llamaras a comer!",
+          "Bajito, que quiero oír cómo aplauden las burbujas."
+        ]
+      },
+      "AAA": {
+        "line": "¿Me acompañas?… Uy, yo quería decir «bebe agua».",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Tu vaso dice «bebe» y el mío dice «agua». ¡Los chocamos y listo!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Bebe un poquito de agua. Esta vez hasta el vaso sabe que te lo digo a ti.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Entonces acércate despacito a su mano. Sin decirle nada todavía, ¿eh?",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "Solo uno. Por si acaso, mejor me guardo la patita, que luego no me hace caso.",
+        "pose": "nod"
+      },
+      "BAB": {
+        "line": "A ver, en la mesa… ¿Por qué suena a que ya quiero que me sirvan la comida?",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "¡A beber agua!… Qué raro. ¿Por qué me dio hambre a mí?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Bebe un poquito de agua… Escucha, hasta la burbujita más chiquita está aplaudiendo.",
+        "pose": "listen"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Bebe um golinho de água… Ih, falei tão baixo que só o copo ouviu?",
+        "pose": "lean",
+        "replies": [
+          "(Chego mais perto.) Eu também ouvi.",
+          "Ele disse que tá sem sede. Você falou com ele de novo!"
+        ]
+      },
+      "B": {
+        "line": "Foi mal… Peraí, isso aí já era água com gás, né?",
+        "pose": "peek",
+        "replies": [
+          "(Imito o copo.) Que injustiça! Era água sem gás!",
+          "(Imito o copo.) Me pegou! Eu tava batendo palmas."
+        ]
+      },
+      "AA": {
+        "line": "Com você aqui tão perto… eu, eu só consigo dizer duas palavrinhas.",
+        "pose": "blush",
+        "replies": [
+          "Duas já bastam.",
+          "(Ergo o copo.) Deixa ele falar por você."
+        ]
+      },
+      "AB": {
+        "line": "Ih, chamei errado de novo. Então… alô, você aí do lado do copo?",
+        "pose": "aside",
+        "replies": [
+          "Tô aqui. Pode falar.",
+          "(Imito o copo.) Agora não dá. Pode deixar recado."
+        ]
+      },
+      "BA": {
+        "line": "Dei um susto na água e ela virou refrigerante? Então só uma batidinha de leve?",
+        "pose": "surprise",
+        "replies": [
+          "Uma só, hein? Sem insistir.",
+          "(Imito o copo.) Tenho cócegas! Bate na mesa."
+        ]
+      },
+      "BB": {
+        "line": "Opa, nunca ganhei aplausos por mandar beber água! Posso gritar de novo?",
+        "pose": "bounce",
+        "replies": [
+          "Vai! Me chama como se o almoço já estivesse na mesa!",
+          "Fala baixinho, quero ouvir as bolhas aplaudindo."
+        ]
+      },
+      "AAA": {
+        "line": "Com você… Ué, era pra ter saído “bebe água”.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "O seu diz “bebe”, o meu diz “água”. É só brindar que sai a frase inteira!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Bebe um golinho de água. Viu? Dessa vez até o copo sabe que eu falei com você.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Então chega bem de mansinho perto da mão de quem tá aí do lado. Sem dar um pio.",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "Uma só. Vou até esconder a patinha antes que ela resolva dar outra.",
+        "pose": "nod"
+      },
+      "BAB": {
+        "line": "Bater na mesa… Por que parece que eu tô cobrando o almoço?",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "A água tá na mesa!… Ué, por que me deu fome agora?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Bebe um golinho de água… Escuta, até a bolhinha menor tá batendo palmas.",
+        "pose": "listen"
+      }
+    }
+  }
+}

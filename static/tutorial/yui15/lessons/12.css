@@ -1,0 +1,47 @@
+.yui15-d12-bag {
+    position: fixed;
+    left: 24%;
+    top: 40%;
+    width: clamp(84px, 10vw, 138px);
+    aspect-ratio: 1.35;
+    pointer-events: none;
+    transform: rotate(-8deg);
+    border-radius: 16%;
+    border: 3px solid #fff7db;
+    background:
+        linear-gradient(90deg, transparent 15%, #7b5654 15% 22%, transparent 22% 78%, #7b5654 78% 85%, transparent 85%),
+        linear-gradient(#ffdc82, #ffb453 42%, #c77e36 42% 46%, #ea9245 46%, #ffc15e);
+    box-shadow: inset 0 -5px 0 #af572942, 0 8px 14px #794c3545;
+}
+/* The case stays on the free side of the actor, away from the draft. */
+#yui15-guide[data-frame] .yui15-d12-bag {
+    left: 32.5%;
+    top: 37%;
+    width: clamp(78px, min(9vw, 12vh), 138px);
+    translate: -50% -50%;
+}
+#yui15-guide[data-frame="right"] .yui15-d12-bag { left: 67.5%; }
+.yui15-d12-bag::before {
+    content: "";
+    position: absolute;
+    bottom: 100%;
+    left: 33%;
+    width: 34%;
+    height: 20%;
+    box-sizing: border-box;
+    border: 5px solid #7b5654;
+    border-bottom: 0;
+    border-radius: 8px 8px 0 0;
+}
+.yui15-d12-bag::after {
+    content: "";
+    position: absolute;
+    inset: 32% 26% 18% 38%;
+    border-radius: 50%;
+    transform: rotate(22deg);
+    background:
+        radial-gradient(circle at 68% 30%, #ffe287 12%, transparent 13%),
+        linear-gradient(160deg, transparent 56%, #fffaf0 56% 60%, #1597a0 60%),
+        linear-gradient(#92ddf4 55%, #4bb3dc 55%);
+    border: 3px solid #fffaf0;
+}

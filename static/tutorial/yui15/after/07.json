@@ -1,0 +1,146 @@
+{
+  "zh-CN": {
+    "photo": {
+      "line": "给合照画个框吧，四个角添点什么？",
+      "replies": [
+        "一角一条小鱼，你可别偷吃。",
+        "（在四个角各画一个小爪印）"
+      ],
+      "context": "刚才合照用的是你的档案头像，悠怡说她也想要一份。"
+    },
+    "declined": {
+      "line": "跟我……后半句，换你来接！",
+      "replies": [
+        "跟我去吃冰淇淋吧！",
+        "（拍拍身边的位子）跟我一起发会儿呆。"
+      ],
+      "context": "聊到了「给我拍」和「跟我拍」，这次没合照。"
+    }
+  },
+  "zh-TW": {
+    "photo": {
+      "line": "幫我們倆畫個相框，四個角要畫什麼呢？",
+      "replies": [
+        "每個角一條小魚，不可以偷吃喔。",
+        "（在四個角各畫一個貓腳印）"
+      ],
+      "context": "剛才合照用的是你的個人檔案頭像，悠怡說她也想要一份。"
+    },
+    "declined": {
+      "line": "跟我……後面那半句，換你接！",
+      "replies": [
+        "跟我去吃冰淇淋吧！",
+        "（拍拍旁邊的位子）跟我一起發呆。"
+      ],
+      "context": "剛才聊到「幫我拍」和「跟我拍」，這次沒合照。"
+    }
+  },
+  "en": {
+    "photo": {
+      "line": "If I drew a frame for us, what should go in the corners?",
+      "replies": [
+        "A fish in each one. No snacking!",
+        "(I draw a tiny paw print in each corner.)"
+      ],
+      "context": "The picture used your profile avatar, and Youyi wanted a copy too."
+    },
+    "declined": {
+      "line": "What else could you put before “with me”?",
+      "replies": [
+        "Come get ice cream with me?",
+        "(I pat the seat beside me.) Daydream with me."
+      ],
+      "context": "“For me” and “with me” got mixed up, and there was no photo."
+    }
+  },
+  "ja": {
+    "photo": {
+      "line": "ふたり用のフレーム、四隅に何を描こうか？",
+      "replies": [
+        "お魚を一匹ずつ。つまみ食いはダメだよ。",
+        "（四隅に小さな猫の足跡を描く）"
+      ],
+      "context": "ツーショットにはあなたのプロフィール画像を使い、ユーイも一枚欲しがっていた。"
+    },
+    "declined": {
+      "line": "じゃあ、「私と…」の続きは何にする？",
+      "replies": [
+        "私とアイス食べに行かない？",
+        "（隣をぽんぽんとたたく）一緒にぼーっとしよ。"
+      ],
+      "context": "「私を撮って」と「私と撮って」の話になり、今回は撮らなかった。"
+    }
+  },
+  "ko": {
+    "photo": {
+      "line": "우리 둘만의 액자, 네 귀퉁이에 뭘 그려 넣을까?",
+      "replies": [
+        "물고기 한 마리씩. 몰래 먹으면 안 돼!",
+        "(네 귀퉁이에 작은 고양이 발자국을 그린다.)"
+      ],
+      "context": "네 프로필 사진으로 만든 기념사진을 유이도 한 장 갖고 싶어 했다."
+    },
+    "declined": {
+      "line": "그럼 ‘나랑 같이…’ 뒤에는 뭐라고 할래?",
+      "replies": [
+        "나랑 같이 아이스크림 먹으러 가자!",
+        "(옆자리를 톡톡 두드린다) 나랑 같이 잠깐 멍 때리자."
+      ],
+      "context": "‘나 좀 찍어 줘’와 ‘나랑 같이 찍자’ 얘기가 나왔고 이번엔 사진을 찍지 않았다."
+    }
+  },
+  "ru": {
+    "photo": {
+      "line": "Давай разрисуем рамку! Что нарисуем по углам?",
+      "replies": [
+        "По рыбке в каждом. Только не съешь!",
+        "(Рисую в каждом углу след кошачьей лапки.)"
+      ],
+      "context": "Для общего фото взяли твою аватарку, и Юи тоже захотела копию."
+    },
+    "declined": {
+      "line": "А если начать с «Давай вместе…»? Что дальше?",
+      "replies": [
+        "Давай вместе сходим за мороженым!",
+        "(Хлопаю по дивану рядом с собой.) Просто помечтаем."
+      ],
+      "context": "Речь шла о разнице между «сфоткай меня» и «сфоткайся со мной», а общего фото не было."
+    }
+  },
+  "es": {
+    "photo": {
+      "line": "Si dibujo un marco para los dos, ¿qué pongo en las esquinas?",
+      "replies": [
+        "Un pez en cada una. ¡No te los comas!",
+        "(Dibujo una huellita de gato en cada esquina.)"
+      ],
+      "context": "La foto se hizo con tu avatar de perfil y Youyi también quiso una copia."
+    },
+    "declined": {
+      "line": "Si dejamos «conmigo» al final, ¿cómo empieza la frase?",
+      "replies": [
+        "¿Vienes a tomar un helado conmigo?",
+        "(Doy unas palmaditas en el sofá.) Ven a no hacer nada conmigo."
+      ],
+      "context": "Se habló de «hazme una foto» y «hazte una foto conmigo», y esta vez no hubo foto."
+    }
+  },
+  "pt": {
+    "photo": {
+      "line": "Se eu desenhar uma moldura pra gente, o que vai nos cantinhos?",
+      "replies": [
+        "Um peixinho em cada canto. Só não vale comer!",
+        "(Desenho uma patinha de gato em cada canto.)"
+      ],
+      "context": "A foto foi feita com o seu avatar de perfil e a Yui também quis uma cópia."
+    },
+    "declined": {
+      "line": "Se a frase terminar com “comigo”, como é que ela começa?",
+      "replies": [
+        "Vem tomar um sorvete comigo?",
+        "(Dou umas batidinhas no sofá.) Vem ficar de bobeira comigo."
+      ],
+      "context": "A conversa foi sobre “uma foto minha” e “uma foto comigo”, e dessa vez não teve foto."
+    }
+  }
+}

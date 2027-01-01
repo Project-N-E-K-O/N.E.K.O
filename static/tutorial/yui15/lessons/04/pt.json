@@ -1,0 +1,65 @@
+{
+  "title": "Já se escondeu?",
+  "intro": "Brinque de esconde-esconde com a Yui. Trave a posição, chame a gatinha de volta e procure o planeta do Universo Miau.",
+  "outro": "Se precisar de espaço na tela, deixe a Yui descansar. Pra chamar de volta, clique na gatinha ou na esfera respirante.",
+  "steps": {
+    "lock": [
+      "Clique no cadeado pra fixar a posição",
+      "Os botões ao lado dela vão se recolher."
+    ],
+    "fade": [
+      "Deixe o cursor sobre a Yui por um segundo",
+      "Com a transparência ativa no computador, dá pra ler a placa atrás dela."
+    ],
+    "unlock": [
+      "Clique no cadeado de novo pra destravar",
+      "Os botões voltam a aparecer ao lado dela."
+    ],
+    "rest": [
+      "Clique em “Fazer uma pausa”",
+      "Ao clicar, a Yui vira gatinha de verdade. Pule esta etapa se preferir que ela fique aqui."
+    ],
+    "busy": [
+      "A soneca fica pra depois",
+      "Se a posição estiver travada ou houver uma chamada ou compartilhamento de tela, tente outra hora."
+    ],
+    "kitty": [
+      "Achou? Clique na gatinha pra chamar a Yui",
+      "Se usar a esfera respirante, clique na esfera pra chamar a Yui."
+    ],
+    "choice": [
+      "Ela se escondeu bem?",
+      "Escolha a pista que entregou o esconderijo."
+    ],
+    "offer": [
+      "Clique no planeta para abrir o Universo Miau",
+      "É só dar uma olhada. Você não precisa entrar na conta nem enviar convites."
+    ],
+    "charging": [
+      "O planeta ainda está carregando",
+      "Quando o planeta acender, abra o Universo Miau por aqui."
+    ],
+    "login": [
+      "Uma pausa na porta",
+      "Depois de entrar na conta, você pode convidar amigos. Por hoje, é só dar uma olhada."
+    ],
+    "community": [
+      "Veja seus amigos",
+      "Pra visitar alguém, vocês precisam se seguir e a outra pessoa tem que aceitar."
+    ],
+    "offline": [
+      "A lista de amigos ainda não carregou",
+      "Quando a conexão voltar, clique no planeta de novo."
+    ],
+    "closeSocial": [
+      "Clique no planeta de novo para fechar",
+      "Na próxima vez, procure seus amigos por aqui."
+    ]
+  },
+  "labels": {
+    "home": "Casa de papelão",
+    "kitten": "Só gatinhos",
+    "meow": "Você miou assim que entrou na caixa.",
+    "tail": "O rabinho ficou de fora."
+  }
+}

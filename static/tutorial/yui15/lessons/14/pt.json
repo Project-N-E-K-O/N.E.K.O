@@ -1,0 +1,33 @@
+{
+  "title": "Você desenha e eu adivinho",
+  "intro": "É sua vez de desenhar um peixe.\nDois tracinhos e ela já quer chutar!\nExperimente a tela de desenho do jogo. Seu desenho fica só nesta cena e não será enviado.",
+  "outro": "Para jogar, abra “＋ → Jogar juntos → Desenhe” no chat. Você pode escolher “Sem memória” no início. Ela desenha primeiro. Na sua vez, toque em “Terminei” para enviar. Após cinco minutos, o envio é automático.",
+  "steps": {
+    "start": [
+      "O tema é peixe. Quer desenhar?",
+      "O treino não inicia a partida nem o cronômetro. A resposta dela já foi gravada."
+    ],
+    "draw": [
+      "Desenhe duas caudas de peixe pontudas",
+      "Teste o pincel e o botão de desfazer. Ela já veio espiar!"
+    ],
+    "done": [
+      "Quando acabar, toque em “Terminei” no canto superior direito",
+      "Pode continuar desenhando. A imagem só aparece nesta cena."
+    ],
+    "sample": [
+      "Vamos usar o exemplo",
+      "O treino ficou pela metade. Vamos virar o desenho da história."
+    ],
+    "choice": [
+      "Que dica você quer dar?",
+      "Esta fala é só do ensaio. Na partida, você pode escrever a sua."
+    ]
+  },
+  "labels": {
+    "draw": "Desenhar",
+    "watch": "Ver o exemplo",
+    "tails": "Vira de cabeça pra baixo. São duas caudas de peixe.",
+    "you": "O tema era peixe, mas desenhei você."
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "title": "Who loves candy, really?",
+  "intro": "Youyi mixed up who bought the candy and who ate it. Check where an impression came from, then return to the story. No edits needed.",
+  "outro": "Expand an impression in How They See You and select Why this? Some impressions have no source to view, and some can’t be edited.",
+  "steps": {
+    "quick": [
+      "Open the quick menu",
+      "Move the pointer over the character and click the four-pointed star."
+    ],
+    "memory": [
+      "Memory",
+      "Open the memory window. Feel free to skip this part if you’d rather keep it private."
+    ],
+    "profile": [
+      "How They See You",
+      "Choose this tab in the new window to see the impressions."
+    ],
+    "aboutYou": [
+      "About You",
+      "Look for entries about you."
+    ],
+    "impression": [
+      "Pick an impression",
+      "Open any entry you’re comfortable viewing. If none open, skip this step."
+    ],
+    "why": [
+      "Why this?",
+      "See what led to this impression. You can keep the details to yourself."
+    ],
+    "sourceClose": [
+      "Close the panel with ×",
+      "Compare the original words if they’re available. It’s fine if no source is listed."
+    ],
+    "back": [
+      "Back to the candy bag",
+      "Close the memory window to return to the story."
+    ],
+    "candy": [
+      "A clue on the candy bag",
+      "Youyi remembers “You love strawberry candy.” The tag says “Strawberry candy I bought for Youyi.”"
+    ],
+    "choice": [
+      "Who ate the candy?",
+      "Pick a reply for Youyi."
+    ],
+    "correction": [
+      "A small correction",
+      "“I bought the strawberry candy for Youyi.” That clears up the story. Leave your memories as they are."
+    ]
+  },
+  "labels": {
+    "one": "You’re the one who ate it.",
+    "two": "I like it too. Make that both of us."
+  }
+}

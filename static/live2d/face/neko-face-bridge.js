@@ -131,8 +131,8 @@
   }
 
   // ------------------------------------------------------------ 音频特征（和 demo 同一套）
-  function pitch(b, sr) {          // 简单自相关，120~600 Hz
-    const n = 1024, minL = Math.floor(sr / 600), maxL = Math.floor(sr / 120);
+  function pitch(b, sr, n = 1024) {          // 简单自相关，120~600 Hz
+    const minL = Math.floor(sr / 600), maxL = Math.floor(sr / 120);
     let e0 = 0; for (let i = 0; i < n; i++) e0 += b[i] * b[i];
     if (e0 < 1e-4) return 0;
     let best = 0, bl = 0;
@@ -143,13 +143,21 @@
     return best / (e0 / 2) > 0.45 ? sr / bl : 0;
   }
 
+  // Low-rate frames can miss a voiced onset in the second half of the
+  // analyser window. Recheck only on demand, without retaining any samples.
+  function tailPitch() {
+    if (this?.tailPitch !== tailPitch) return 0;
+    const n = 1024 - Math.floor(this.sampleRate / 120);
+    return n >= 512 ? pitch(B.fbuf.subarray(B.fbuf.length - 1024), this.sampleRate, n) : 0;
+  }
+
   // ------------------------------------------------------------ 桥
   const B = {
-    face: null, model: null, url: '', session: null, tl: new Timeline(), buf: '', turnId: null,
-    speaking: false, speakTurn: null, envS: 0, fbuf: null, lastNow: 0, loop: null, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
+    face: null, presence: null, model: null, url: '', session: null, tl: new Timeline(), buf: '', turnId: null,
+    speaking: false, speakTurn: null, speechId: null, envS: 0, fbuf: null, lastNow: 0, loop: null, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
     lastKey: -9, lastPointer: -9, thinkUntil: 0, yieldUntil: 0, turnGen: 0, queues: new Map(), prevBlink: null, busSub: null,
     replays: new Map(), requeued: new Map(), spokenTurns: new Set(), voicedTurns: new Set(), brStack: [], waiting: [], turnEndAt: new Map(), ttsLags: [], sawSpeech: false, silentRuns: 0, silentFor: 0, own: null, fade: null, lastMotion: null,
-    moods: new Map(), given: null, endedTurn: null, owed: new Set(),
+    moods: new Map(), given: null, endedTurn: null, owed: new Set(), cancelled: new Set(),
   };
   const OWN_LOAD_MAX = 15, OWN_PLAY_MAX = 15, FADE_S = .6;      // 情绪动作：加载 / 播放各自的上限，播完淡回的时长（秒）
   const YIELD_S = 4;      // 用户在角色上按下：至少让出这么久；点击效果更长时按它的时长
@@ -167,6 +175,7 @@
   function pushSentence(id, text) {
     if (!text) return;
     text = balanceStage(text);
+    B.presence?.planned(id, text);
     if (spokenLen(text) > 0) { B.spokenTurns.add(id || '_'); if (B.spokenTurns.size > 8) B.spokenTurns.delete(B.spokenTurns.values().next().value); }
     if (performing(id)) { B.tl.push(text); const all = B.textOnly && B.replays.get(id || '_'); if (all) all.push(text); }   // 正在演这一回合：直接接到时间轴后面
     else queue(id).push(text);
@@ -292,6 +301,7 @@
   }
   function deactivate() {
     const m = mgr();
+    B.presence?.cancel();
     try { if (B.face) B.face.setActive(false); } catch (_) {}   // 换模型时旧模型可能已经销毁（参数表没了），交还不能因此中断
     if (m && B.prevBlink != null) { m._suspendEyeBlinkOverride = B.prevBlink; B.prevBlink = null; }
   }
@@ -316,8 +326,20 @@
     handBackMotion(smooth);
   }
 
+  function presenceChanged() {
+    try { global.NekoSettingsStore?.notifyExternalChange?.('live2dPresenceEnabled'); }
+    catch (_) { /* The settings window may have been closed. */ }
+  }
+  function removePresence() {
+    const old = B.presence;
+    if (!old) return;
+    B.presence = null;
+    try { old.destroy(); } catch (_) {}
+    presenceChanged();
+  }
   function detach() {
     B.gen++;
+    removePresence();
     release();
     // 纯文字演出只有脸上看得见：脸没了就到此为止，不留到下一个模型。声音之后才来的话，B.replays 里还有整段
     if (B.textOnly) { B.textOnly = null; B.speakTurn = null; B.tl.active = false; B.tl.pending = []; }
@@ -368,20 +390,30 @@
   // 情绪动作：主程序原来会按情绪放模型自带的同名动作（身体、手）；接管期间由这里放（脸仍归表情层）。
   //  不放时返回 null；放的话返回 Promise，值是动作实际有没有启动
   //  turn：这个动作是哪个回合的（别处直接要的没有）；真正启动之前已经轮到别的回合就不放了
+  // Bundled models can list their entire namesake group in EmotionMapping,
+  // including neutral. A subset, alias or different file is a custom binding.
+  function defaultGroup(files, group) {
+    if (!files.length) return true;
+    if (files.length !== group.length) return false;
+    const names = new Set(group.map(item => normPath(item?.File || item?.file)));
+    return !names.has('') && files.every(file => names.delete(normPath(file)));
+  }
   function emotionMotion(m, emotion, force, turn) {
     const model = m.currentModel, g = String(emotion || '').toLowerCase();
     if (!model || typeof model.motion !== 'function' || !g) return null;
     // 平静本来不比划；用户给它绑了动作的照放
     const bound = ((typeof m.getEmotionMapping === 'function' ? m.getEmotionMapping() : m.emotionMapping) || {}).motions || {};
-    const calmBound = CALM.test(g) && mappingSaved(model) && [].concat(bound[emotion] || bound[g] || []).length > 0;
+    const files = [].concat(bound[emotion] || bound[g] || []);
+    const calmBound = CALM.test(g) && mappingSaved(model) && files.length > 0;
     if (!force && CALM.test(g) && !calmBound) return null;
     const mm = model.internalModel && model.internalModel.motionManager, defs = (mm && mm.definitions) || {};
     let group = null, index = -1;
     const names = Object.keys(defs), hit = names.find(n => n.toLowerCase() === g);
+    const automatic = !!turn && !force && !!hit && /^(happy|surprised|neutral|normal|calm)$/.test(g)
+      && defaultGroup(files, defs[hit] || []);
+    if (automatic && B.presence?.reserves(turn)) return null;
     if (hit && (defs[hit] || []).length && !(calmBound && !force)) { group = hit; index = Math.floor(Math.random() * defs[hit].length); }
     else {
-      const map = (typeof m.getEmotionMapping === 'function' ? m.getEmotionMapping() : m.emotionMapping) || {};
-      const files = (map.motions || {})[emotion] || (map.motions || {})[g] || [];
       const want = files[Math.floor(Math.random() * files.length)];
       if (want) {
         const all = []; for (const n of names) (defs[n] || []).forEach((d, i) => all.push({ n, i, d }));
@@ -396,7 +428,7 @@
       if (L && ((L.g === g && t - L.at < 20) || t - L.at < 6)) return null;
       if (Math.random() > .7) return null;
     }
-    const started = playOwn(m, model, group, index, turn);
+    const started = playOwn(m, model, group, index, turn, automatic);
     if (!started) return null;
     started.then(ok => { if (ok) B.lastMotion = { g, at: now() }; });      // 真放出来才算比划过；被取消、文件坏了的不算
     if (B.face) B.face._log('motion', { group, index });
@@ -406,12 +438,12 @@
   // ---- 表情层自己放的情绪动作，同一时刻只有一个：B.own.phase = load（加载文件）→ start（已交给主程序，等 SDK 启动）→ play（在播）。
   //  启动、预约、取消、「旧请求不能吃掉后来者的预约」都由主程序的 playActionMotion 管，这里不另记一份；
   //  让开、换请求、超时都只有一个动作：ctl.abort()，走到哪一步都管用
-  function playOwn(m, model, group, index, turn) {
+  function playOwn(m, model, group, index, turn, automatic) {
     const prev = B.own, sess = B.session, mm = motionManagerOf(m);
     if (!sess || !mm || typeof mm.loadMotion !== 'function' || typeof m.playActionMotion !== 'function') return null;
-    if (prev && prev.phase !== 'load') return null;      // 自己的还在播：和主程序的动作槽一样，不叠新的
+    if (prev && (prev.phase !== 'load' || (automatic && !prev.automatic))) return null;      // 自己的还在播：和主程序的动作槽一样，不叠新的
     if (prev) prev.ctl.abort();                          // 前一个文件还没加载完：以新的为准
-    const own = B.own = { model, group, index, phase: 'load', at: now(), ctl: new AbortController(), written: new Set(), hostReset: [] };
+    const own = B.own = { model, group, index, automatic, phase: 'load', at: now(), ctl: new AbortController(), written: new Set(), hostReset: [] };
     // 启动之前（等文件、等带声音的动作开始出声）还要看是不是仍轮到这个回合、有没有被用户打断；已经在播的不因此中断
     const gen = B.turnGen;
     const current = () => B.own === own && B.session === sess && m.currentModel === model && !own.ctl.signal.aborted
@@ -472,6 +504,21 @@
     B.own = null; ownerPlaying(null);
     B.idleTry = null; keepIdleGoing();
     startFade(m, core, new Set([...O.written, ...O.hostReset]), model, O.before);
+  }
+  // Only commit a handoff after all gesture checks, including the actual
+  // voiced beat. Keep the face lock and use the ordinary motion fade.
+  function claimGesture(id) {
+    const own = B.own;
+    if (!own) return true;
+    const m = mgr(), state = motionManagerOf(m)?.state;
+    if (!id || !own.automatic || !state || foreignMotion(state, own)
+        || m.currentModel !== own.model || B.keepIdle || hostBusy()) return false;
+    own.ctl.abort();
+    if (B.own === own) {
+      if (own.phase === 'play') afterOwnMotion();
+      else B.own = null;
+    }
+    return !B.own;
   }
   function stepFade(core, model) {
     const F = B.fade; if (!F) return;
@@ -589,6 +636,14 @@
     if (miss.length) { console.log('[NekoFace] 这个模型认出的通道不够（缺 ' + miss.map(g => g[0]).join(' / ') + '），表情层不接管'); return; }
     B.model = model;
     opts.mapExps = mappedExpressions(m, model);
+    let gestureOwner = null;
+    opts.preferChatGesture = () => {
+      const id = nowTurn();
+      // A reservation without a turn is an active gesture, possibly a tap
+      // or a tutorial. Only suppress for this chat's own claim or plan.
+      if (!id || !B.presence) return false;
+      return B.presence.reserves(null) ? gestureOwner === id : B.presence.reserves(id);
+    };
     // 顺序要紧：收尾写的是底值，要赶在表情层（下面构造时挂上）往上叠加之前
     const im = model.internalModel;
     if (im && typeof im.on === 'function') { B.ownOn = im; im.on('afterMotionUpdate', afterOwnMotion); }
@@ -601,6 +656,30 @@
       pointerFollow: () => !!m._mouseTrackingEnabled && now() - B.lastPointer < 2,
       neutral: i => m._resolveParameterResetTarget(model.internalModel.coreModel, i),
     }, opts));
+    if (im?.on && global.NekoEveryday && global.NekoPresence && global.NekoLive2DPresenceMotion) {
+      try {
+        B.presence = global.NekoEveryday.create(m, {
+          face: B.face, now, moodOf,
+          claimGesture: id => {
+            if (!claimGesture(id)) return false;
+            gestureOwner = id;
+            if (id) B.face.yieldAutoExpression?.();
+            return true;
+          },
+          hasShortFollowup() {
+            const pending = B.tl.pending;
+            if (pending.length !== 1 || B.tl.estimate(pending) >= 2.1
+                || /[\uE000\uE002()（）]/u.test(pending[0])) return false;
+            const next = global.NekoFace.analyze({ text: pending[0] });
+            return /[?？؟]/u.test(pending[0]) && next.dims.curious > .15 &&
+              !next.ev.some(e => ['sigh', 'cry', 'huff'].includes(e.kind));
+          },
+          canPlay: () => !!B.session && m.currentModel === B.model && (!B.own || B.own.automatic) && !B.keepIdle
+            && now() >= B.yieldUntil && !hostBusy() && !disabled()
+        });
+      } catch (_) { B.presence = null; }
+      if (B.presence) presenceChanged();
+    }
     B.wrapped = { orig: m._applyTemporaryPoseOverride, fn: null, emo: m.setEmotion, emoFn: null };
     // 主程序在渲染前最后一刻写口型；在它之后补表情带出来的嘴微张
     const orig = m._applyTemporaryPoseOverride;
@@ -640,7 +719,7 @@
     }
     if (typeof rnd === 'function') {
       const rndFn = function () {
-        if (B.session && B.face && B.model === this.currentModel) { try { B.face.poke(); } catch (_) {} return Promise.resolve(); }
+        if (B.session && B.face && B.model === this.currentModel) { try { B.face.poke(); B.presence?.tap(); } catch (_) {} return Promise.resolve(); }
         return rnd.apply(this, arguments);
       };
       B.wrapped.rnd = rnd; B.wrapped.rndFn = rndFn; m.triggerRandomEmotion = rndFn;
@@ -705,8 +784,25 @@
     if (B.speaking) { B.tl.step(t, dt, an ? f.voiced : true); F.onAudio(f); }
     else if (B.textOnly) {                       // 没有声音（TTS 关着）：按估计时长走完文字
       B.tl.step(t, dt, false);
-      if (!B.tl.cur && !B.tl.pending.length || t > B.textOnly) { B.textOnly = null; B.tl.active = false; B.speakTurn = null; F.endSpeech(); startWaiting(); }
+      if (!B.tl.cur && !B.tl.pending.length || t > B.textOnly) { B.presence?.end(B.speakTurn); B.textOnly = null; B.tl.active = false; B.speakTurn = null; F.endSpeech(); startWaiting(); }
     } else idleState(t);
+    if (B.presence) {
+      try {
+        const key = (B.speaking || B.textOnly) ? B.speakTurn : null;
+        const complete = key && key === B.endedTurn && !B.buf.trim();
+        if (dt > 1 / 30 && f.voiced && !f.f0 && B.fbuf.length >= 2048) {
+          f.sampleRate = an.context?.sampleRate || 48000;
+          f.tailPitch = tailPitch;
+        }
+        B.presence.update(key, B.tl.cur, B.speaking ? f : null,
+          complete && !B.tl.pending.length, complete && B.tl.pending.length === 1);
+      } catch (_) {
+        // Isolate the optional layer if a model disappears while it is drawing.
+        removePresence();
+      } finally {
+        if (f.tailPitch) f.tailPitch = null;
+      }
+    }
   }
   // 不在说话时：倾听 / 思考 / 空闲
   function idleState(t) {
@@ -721,11 +817,27 @@
   }
 
   // ------------------------------------------------------------ 事件
+  function retireGesture(id, successor) {
+    if (!id || !B.presence) return;
+    if (successor && B.presence.handoff) return B.presence.handoff(id, successor);
+    // Only this turn loses the camera. Never clear a queued successor or an
+    // independently owned icebreaker just because the text advanced.
+    B.presence.observe(id, 'cancelled');
+    B.presence.end(id);
+  }
+  function switchTextTurn(id) {
+    flushText();
+    // The previous utterance can still be audible when the next bubble opens.
+    if (!B.speaking || B.speakTurn !== B.turnId) retireGesture(B.turnId, id);
+    B.turnId = id; B.brStack = [];
+  }
   function onText(e) {
     const d = (e && e.detail) || {};
     if (d.ttsEnabled === false) return;            // 只显示不朗读的段落不进时间轴
     const id = d.turnId || B.turnId;
-    if (d.turnId && d.turnId !== B.turnId) { flushText(); B.turnId = d.turnId; B.brStack = []; }
+    if (B.cancelled.has(id)) return;
+    B.presence?.observe(id, d.uiEnabled === false ? 'other' : d.origin, d.text);
+    if (d.turnId && d.turnId !== B.turnId) switchTextTurn(d.turnId);
     if (d.isNewMessage) { if (B.buf.trim()) flushText(); B.brStack = []; }
     B.buf += String(d.text || '');
     const r = splitSentences(B.buf); B.buf = r.rest; r.done.forEach(x => pushSentence(id, x));
@@ -733,8 +845,9 @@
   function flushText() { if (B.buf.trim()) pushSentence(B.turnId, B.buf.trim()); B.buf = ''; }
   function onTurnStart(e) {
     const d = (e && e.detail) || {};
+    B.cancelled.delete(d.turnId);    // An explicit start can reuse a discarded response id.
     if (d.turnId && d.turnId !== B.turnId) {      // 只建这一回合的队列，别的回合的句子不动
-      flushText(); B.turnId = d.turnId; B.brStack = []; queue(d.turnId);
+      switchTextTurn(d.turnId); queue(d.turnId);
       if (B.face && !B.speaking && !B.textOnly && B.face.turnMood) B.face.turnMood(null);      // 上一段已经说完：它的情绪不再用。还在说的不动
     }
     B.lastKey = -9;                                // 回车之前的打字不算回合开始之后的「倾听」
@@ -743,8 +856,17 @@
   }
   // 还没有脸的时候（模型在首次建档、正在换模型）也照样记账：说完了就是说过了，不会之后再无声重演一遍
   function onSpeechStart(e) {
+    const d = e?.detail || {};
+    const id = d.turnId || B.turnId || d.speechId;
+    if (B.cancelled.has(d.turnId)) return;
     B.thinkUntil = 0;
-    const id = ((e && e.detail) || {}).turnId || B.turnId;
+    if (B.speaking && B.speakTurn === id) {
+      // Consecutive audio buffers do not restart the sentence clock.
+      if (d.speechId) B.speechId = d.speechId;
+      return;
+    }
+    if (B.speaking) retireGesture(B.speakTurn, id);
+    B.speechId = d.speechId || null;
     // TTS 来得慢：这一回合的文字已经按纯文字演过（演到一半或已演完），句子放回去跟着声音重来
     const k = id || '_', same = (B.speakTurn || '_') === k;
     let back = null;
@@ -778,15 +900,55 @@
     while (rest.length > 1 && gone > T.estimate(rest.slice(0, 1))) gone -= T.estimate([rest.shift()]);
     T.pending = rest; T.start(now() - Math.max(0, Math.min(gone, T.estimate(rest.slice(0, 1))))); B.face.speak(T.line, moodOf(B.speakTurn));
   }
-  function onSpeechEnd(e) {
-    if (!B.speaking) return;
-    const id = ((e && e.detail) || {}).turnId;
-    if (id && B.speakTurn && id !== B.speakTurn) return;        // 别的回合的结束事件
-    B.speaking = false; B.tl.active = false; B.tl.pending = []; B.queues.delete(B.speakTurn || '_'); B.speakTurn = null;
+  function finishPlayback() {
+    B.speaking = false; B.textOnly = null; B.speechId = null;
+    B.tl.active = false; B.tl.pending = []; B.queues.delete(B.speakTurn || '_'); B.speakTurn = null;
     if (B.face) B.face.endSpeech();
     startWaiting();
   }
-  function onSpeechCancel() {     // 用户打断：有声的、纯文字的、还没开始的都停
+  function onSpeechEnd(e) {
+    if (!B.speaking) return;
+    const d = e?.detail || {};
+    if (d.turnId && B.speakTurn && d.turnId !== B.speakTurn) return;
+    if (d.speechId && B.speechId && d.speechId !== B.speechId) return;
+    if (B.turnId && B.turnId !== B.speakTurn) retireGesture(B.speakTurn, B.turnId);
+    else B.presence?.end(B.speakTurn);
+    finishPlayback();
+  }
+  // These operations interrupt the entire queue, even when the caller
+  // includes the last audio owner's id for bookkeeping.
+  const globalStops = new Set(['user_activity', 'user_activity_delayed', 'clear_audio_queue',
+    'clear_audio_queue_without_decoder_reset', 'character_switch', 'socket_close', 'session_ended_by_server', 'game_route_end']);
+  // A queued audio start or text delta may already be in flight. Keep ids
+  // only, with the same bounded history as the gesture controller.
+  function rememberCancelled(id) {
+    if (!id) return;
+    B.cancelled.add(id);
+    if (B.cancelled.size > 12) B.cancelled.delete(B.cancelled.values().next().value);
+  }
+  function cancelOneTurn(id) {
+    rememberCancelled(id);
+    retireGesture(id);
+    B.queues.delete(id); B.replays.delete(id); B.requeued.delete(id); B.owed.delete(id);
+    B.turnEndAt.delete(id); B.waiting = B.waiting.filter(k => k !== id);
+    if (id === B.turnId) { B.buf = ''; B.brStack = []; B.thinkUntil = 0; }
+    if (id === B.endedTurn) B.endedTurn = null;
+    if (performing(id)) finishPlayback();
+  }
+  function onSpeechCancel(e) {
+    const d = e?.detail || {};
+    if (!globalStops.has(d.source)) {
+      if (d.speechId && B.speechId && d.speechId !== B.speechId) return;
+      const id = d.turnId || (d.speechId && d.speechId === B.speechId ? B.speakTurn : d.speechId);
+      if (id && ((B.turnId && id !== B.turnId) || (B.speakTurn && id !== B.speakTurn))) {
+        cancelOneTurn(id);
+        return;
+      }
+    }
+    // 用户打断：有声的、纯文字的、还没开始的都停
+    for (const id of [B.turnId, B.speakTurn, d.turnId, ...B.queues.keys()]) rememberCancelled(id);
+    B.speechId = null;
+    B.presence?.cancelSpeech(d, B.turnId, B.speakTurn, d.turnId);
     const busy = B.speaking || B.textOnly || (B.face && (B.face.state === 'speaking' || B.face.state === 'thinking'));
     // 用户每发一条文字也会走到这里：已经等过的那段不能白等，否则关着 TTS、回得又快的人永远攒不够 25 秒。
     // 同时在等的几个回合是同一段时间，只算等得最久的那个
@@ -804,37 +966,59 @@
     if (B.silentFor >= SILENT_S) { B.silentFor = 0; B.silentRuns = (B.silentRuns || 0) + 1; }
   }
   function onTurnEnd(e) {
-    flushText();
-    B.endedTurn = ((e && e.detail) || {}).turnId || B.turnId;
+    const id = e?.detail?.turnId || B.turnId, gen = B.turnGen;
+    if (B.cancelled.has(id)) return;
+    if (!B.turnId || id === B.turnId) {
+      flushText();
+      B.endedTurn = id;
+    }
     if (!B.face) return;           // 正在说别的回合也要排上：定时回调里决定立即演还是排队
     // 一段时间都没出声：TTS 可能关着，按文字估计时长演完（之后真出声了会把句子放回去重来）
-    const id = ((e && e.detail) || {}).turnId || B.turnId, gen = B.turnGen;
     const endAt = now(), ek = id || '_';
     B.turnEndAt.set(ek, endAt); if (B.turnEndAt.size > 6) B.turnEndAt.delete(B.turnEndAt.keys().next().value);
     setTimeout(() => {
       if (gen === B.turnGen && B.turnEndAt.get(ek) === endAt && unheard(ek)) countSilence(SILENT_S);
     }, SILENT_S * 1000);
-    setTimeout(() => {
-      if (gen !== B.turnGen) return;
-      const L = B.queues.get(id || '_') || [];
+    const pending = () => gen === B.turnGen && B.turnEndAt.get(ek) === endAt;
+    const fallback = () => {
+      if (!pending()) return;
+      const L = B.queues.get(ek) || [];
       if (!B.face || !L.length) { B.thinkUntil = 0; if (B.face && !B.speaking && !B.textOnly && B.face.state === 'thinking') B.face.setState('idle'); return; }
       if (B.speaking || B.textOnly) { if (!B.waiting.includes(id)) B.waiting.push(id); return; }   // 正在演别的回合：排队，演完接着演
       startTextOnly(id);
-    }, ttsWait() * 1000);
+    };
+    // No speech can be scheduled for a complete, silent stage direction.
+    if (!B.spokenTurns.has(ek)) { setTimeout(fallback, 0); return; }
+    const disabled = ttsDisabled(), wait = ttsWait(disabled);
+    const timer = setTimeout(fallback, wait * 1000);
+    // The existing Core request may still be in flight. Re-read its local
+    // result once at the muted deadline, without moving the audio deadline.
+    if (disabled == null && wait === COLD_WAIT) {
+      setTimeout(() => {
+        if (!pending() || ttsDisabled() !== true) return;
+        clearTimeout(timer);
+        fallback();
+      }, MUTED_WAIT * 1000);
+    }
+  }
+  const COLD_WAIT = 20, MUTED_WAIT = 1.5;
+  function ttsDisabled() {
+    if (global.appState?.isRecording) return false;
+    try { return global.NekoSettingsStore?.get('disableTts') ?? null; } catch (_) { return null; }
   }
   // 回合文字到齐后等多久语音才算「没来」：
   //   还没出过声：TTS 刚启动时很慢（实测十几秒），等 20 秒；
   //   出过声：按最近几次「回合结束 → 出声」实测的延迟，最慢那次 ×1.5 + 1 秒（2~8 秒）；
   //   确认 TTS 没声音（回合结束后累计 25 秒语音都没来）：1.5 秒
-  function ttsWait() {
+  function ttsWait(disabled = ttsDisabled()) {
     // 用户关了语音播报，或者静音 / 音量拖到 0（主程序会让后端停掉合成）：语音不会来。语音通话里模型自己的声音不走合成，不算
     try {
       const V = global.appVolume && global.appVolume.voice, call = !!(global.appState && global.appState.isRecording);
-      if (!call && ((global.NekoSettingsStore && global.NekoSettingsStore.get('disableTts') === true) || (V && V.isSilent() === true))) return 1.5;
+      if (!call && (disabled === true || V?.isSilent() === true)) return MUTED_WAIT;
     } catch (_) {}
-    if (B.silentRuns) return 1.5;
+    if (B.silentRuns) return MUTED_WAIT;
     if (B.sawSpeech) return B.ttsLags.length ? Math.min(8, Math.max(2, Math.max(...B.ttsLags) * 1.5 + 1)) : 8;   // 出过声但还没量到延迟（先出声后结束回合）：保守等 8 秒
-    return 20;
+    return COLD_WAIT;
   }
   function startTextOnly(id) {
     B.thinkUntil = 0; B.requeued.delete(id || '_');
@@ -851,17 +1035,27 @@
       if ((B.queues.get(id || '_') || []).length) { startTextOnly(id); return; }
     }
   }
-  function typed() { B.lastKey = now(); if (B.face) B.face.userKey(); }
+  function typed(fromComposer = false) {
+    B.lastKey = now();
+    if (B.presence?.typing) {
+      B.presence.typing(fromComposer && !B.speaking && !B.textOnly, B.turnId, B.speakTurn);
+    } else B.presence?.cancel(B.turnId, B.speakTurn);
+    if (B.face) B.face.userKey();
+  }
   function onInput(e) {
     const el = e && e.target;
     if (!el || !(el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search)?$/.test(el.type || '')) || el.isContentEditable)) return;
-    typed();
+    typed(global.isNekoFaceComposerInput?.(e) === true);
   }
   // 桌面版的输入框在单独的聊天窗口：那边经跨窗口总线发「正在输入」（只有信号，不带文字）
   function subscribeTyping() {
     const bus = global.nekoCrossWindowBus;
     if (!bus || typeof bus.subscribe !== 'function') return;
-    try { B.busSub = bus.subscribe(TYPING_TOPIC, () => typed()) || true; } catch (_) { B.busSub = true; }
+    try {
+      B.busSub = bus.subscribe(TYPING_TOPIC, envelope => typed(
+        envelope?.payload?.composer === true && ['compact-chat','full-chat'].includes(envelope.senderRole)
+      )) || true;
+    } catch (_) { B.busSub = true; }
   }
 
   function install() {
@@ -887,7 +1081,17 @@
     }
   }
 
-  global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, get face() { return B.face; }, get holding() { return !!B.session; } };
+  function playIcebreakerReaction(kind, isCurrent, requestId) {
+    try { return !!B.presence?.playIcebreakerReaction(kind, isCurrent, requestId); }
+    catch (_) { return false; }
+  }
+  function playStoryReaction(pose, isCurrent, requestId) {
+    try { return !!B.presence?.playStoryReaction(pose, isCurrent, requestId); }
+    catch (_) { return false; }
+  }
+  global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, playIcebreakerReaction, playStoryReaction,
+    get presenceReady() { return !!B.presence && !B.model?.destroyed && mgr()?.currentModel === B.model; },
+    get face() { return B.face; }, get holding() { return !!B.session; } };
   if (typeof module !== 'undefined' && module.exports) module.exports = { _spokenLen: spokenLen, _pushSentence: pushSentence, _attach: attach, _idleState: idleState, splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
     _onText: onText, _onTurnStart: onTurnStart, _onEmotion: onEmotion, _onSpeechStart: onSpeechStart, _onSpeechEnd: onSpeechEnd, _acquire: acquire, _hostBusy: hostBusy, _attachNow: attachNow, _frame: frame,
     _mappedExpressions: mappedExpressions, _tellNoImages: tellNoImages, _ttsWait: ttsWait, _emotionMotion: emotionMotion, _activate: activate };

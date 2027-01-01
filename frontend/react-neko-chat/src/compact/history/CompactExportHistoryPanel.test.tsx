@@ -1,5 +1,5 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import CompactExportHistoryPanel, { isCompactExportMessageSelectable } from './CompactExportHistoryPanel';
+import CompactExportHistoryPanel, { isCompactExportMessageSelectable } from '../../messages/ExportHistoryPanel';
 import { useCompactHistory } from './useCompactHistory';
 import { parseChatMessage } from '../../message-schema';
 import compactChatStyles from '../../styles.css?inline';

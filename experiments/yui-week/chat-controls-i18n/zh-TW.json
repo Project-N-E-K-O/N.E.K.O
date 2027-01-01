@@ -1,0 +1,12 @@
+{
+  "user": "你",
+  "draft": "喂？",
+  "greeting": "喂？我是林悠怡！",
+  "mind": "摸摸我的頭，我就能聽見你的心聲。",
+  "guess": "先別說，讓我猜！",
+  "title": "膠囊聊天框 · 練習",
+  "missingQuestion": "破冰練習需要一個問題",
+  "missingChoices": "請提供兩個練習選項",
+  "loadFailed": "聊天元件尚未載入",
+  "notReady": "聊天欄還沒準備好"
+}

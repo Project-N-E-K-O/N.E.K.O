@@ -1,0 +1,12 @@
+{
+  "water": "喝水提醒",
+  "waterDescription": "在你选的时间提醒你喝水",
+  "helper": "生活助手",
+  "helperDescription": "天气、预报、出行建议和附近的地点",
+  "task": "练习 · 写三十句喝水提醒",
+  "line": "第 1 句　尊敬的水杯，请把水交给……",
+  "powerFrame": "喵能力 · 离线练习",
+  "powerError": "喵能力未就绪",
+  "hudFrame": "喵能力任务悬浮窗 · 练习",
+  "hudError": "任务悬浮窗组件未加载"
+}

@@ -128,6 +128,227 @@ _SYSTEM_PROMPTS = {
     ),
 }
 
+CANDY_SESSION_PREFIX = "icebreaker-day1-candy-"
+
+
+def is_candy_opening(data: dict[str, Any]) -> bool:
+    return (
+        str(data.get("day")) == "1"
+        and data.get("node_id") == "seat-1601"
+        and str(data.get("session_id") or "").startswith(CANDY_SESSION_PREFIX)
+    )
+
+
+# Only this opening classifies the requested action directly. Exposing both
+# button labels made the shared act of closing the eyes ambiguous.
+_CANDY_OPENING = {
+    "zh": (
+        "悠怡", "玩家",
+        (
+            "玩家藏糖，悠怡找糖。判断玩家实际要求悠怡做什么。请求、指令和约定都算，不必说“我选择”。只输出 JSON，字段 intent 和 reply。\n"
+            "intent 只取一项：\n"
+            "count_to_three：要悠怡数到三，出声或默数都算。闭眼可省略，既闭眼又计数也归此类。\n"
+            "eyes_shut：让悠怡闭眼或不偷看，没有要求数到三。等待信号不算计数。\n"
+            "ask：只答应玩、追问原因或规则、假设或未定。问缘由就先解释，别当成拒绝。\n"
+            "chat：拒绝、换题、闲聊或已自行藏糖。顺着对方接话。\n"
+            "前两类 reply 必须为空字符串。后两类用悠怡口吻回复，最多50字。尚未行动，不得承诺或声称已闭眼、计数，不提选项或分类。"
+        ),
+    ),
+    "zh-TW": (
+        "悠怡", "玩家",
+        (
+            "玩家藏糖，悠怡找糖。判斷玩家實際要悠怡做什麼。請求、指示和約定都算，不必說「我選擇」。只輸出 JSON，欄位 intent 和 reply。\n"
+            "intent 只取一項：\n"
+            "count_to_three：要悠怡數到三，出聲或默數都算。不必明說閉眼，既閉眼又數數也屬此類。\n"
+            "eyes_shut：要悠怡閉眼或不偷看，沒要求數到三。等待信號不算數數。\n"
+            "ask：只答應玩、追問原因或規則、假設或未定。問原因就先解釋，別當成拒絕。\n"
+            "chat：拒絕、換話題、閒聊或已自行藏糖。順著對方接話。\n"
+            "前兩類 reply 必須是空字串。後兩類用悠怡的口吻回覆，最多50字。尚未行動，別承諾或聲稱已閉眼、數數，不提選項或分類。"
+        ),
+    ),
+    "en": (
+        "Youyi", "Player",
+        (
+            "The player hides candy and Youyi looks for it. Classify what the player wants Youyi to do. Requests, instructions and agreements count without saying “I choose”. Return JSON only with intent and reply.\n"
+            "Pick one intent:\n"
+            "count_to_three: Count to three aloud or silently. Closing eyes can be implicit. Counting with eyes closed also belongs here.\n"
+            "eyes_shut: Close eyes or avoid peeking without a request to count to three. Waiting for a signal is not counting.\n"
+            "ask: Agreement alone, questions, hypotheticals or uncertainty. Explain questions about the rules, including why. They aren't refusals.\n"
+            "chat: Refusal, new topic, small talk or candy already hidden independently. Follow their lead.\n"
+            "For the first two intents reply must be an empty string. For the others reply as Youyi in at most 50 characters. No action yet. Never promise or claim to have closed your eyes or counted. Never mention choices or categories."
+        ),
+    ),
+    "ja": (
+        "ユーイ", "プレイヤー",
+        (
+            "プレイヤーが飴を隠し、ユーイが探す。相手がユーイに何を求めたか判定する。依頼、指示、約束も有効で「選ぶ」と言う必要はない。intent と reply のみの JSON を返す。\n"
+            "intent は一つだけ：\n"
+            "count_to_three：声に出しても心の中でも三つ数える。目を閉じる指示は省略可。閉じて数えるのもこちら。\n"
+            "eyes_shut：目を閉じるか、のぞかないようにとの指示で、三つ数える要求はない。合図待ちは数に含めない。\n"
+            "ask：遊ぶことに同意しただけ、質問、仮定、未定の場合。ルールや理由を聞かれたら、断りと取らずに答える。\n"
+            "chat：断り、話題変更、雑談、すでに自分で飴を隠した時。相手に合わせて話す。\n"
+            "前二つは reply を空文字にする。他はユーイの口調で50文字以内。まだ行動前なので、目を閉じることや数えることを約束したり、実行済みと言ったりしない。選択肢や分類に触れない。"
+        ),
+    ),
+    "ko": (
+        "유이", "플레이어",
+        (
+            "플레이어가 사탕을 숨기고 유이가 찾아. 플레이어가 유이에게 무엇을 부탁했는지 판단해. 부탁, 지시, 약속이면 충분해. 고른다고 말할 필요는 없어. intent와 reply만 있는 JSON으로 답해.\n"
+            "intent는 하나만 골라.\n"
+            "count_to_three: 소리 내서든 속으로든 셋까지 세기. 눈을 감으라는 말은 생략해도 돼. 눈을 감고 세는 것도 여기에 해당해.\n"
+            "eyes_shut: 셋까지 세라는 말 없이 눈을 감거나 몰래 보지 말라는 뜻이야. 신호를 기다리는 건 세는 게 아니야.\n"
+            "ask: 동의만 하거나 질문, 가정, 뜻이 모호할 때. 규칙이나 이유를 물으면 거절로 보지 말고 설명해 줘.\n"
+            "chat: 거절, 화제 전환, 잡담, 이미 사탕을 숨겼을 때. 상대의 말에 맞춰 대답해.\n"
+            "앞의 두 경우 reply는 빈 문자열로 둬. 나머지는 유이 말투로 50자 이내로 답해. 아직 행동하기 전이니 눈 감기나 숫자 세기를 약속하거나 이미 했다고 하지 마. 선택지나 분류를 언급하지 마."
+        ),
+    ),
+    "ru": (
+        "Юи", "Игрок",
+        (
+            "Игрок прячет конфету, Юи ищет. Определи, чего игрок хочет от Юи. Просьбы, указания и договорённости достаточны без слов «я выбираю». Только JSON с полями intent и reply.\n"
+            "Один intent:\n"
+            "count_to_three: Досчитать до трёх вслух или про себя. Закрытые глаза могут подразумеваться. Счёт с закрытыми глазами тоже сюда.\n"
+            "eyes_shut: Закрыть глаза или не подсматривать без просьбы считать до трёх. Ждать сигнала не значит считать.\n"
+            "ask: Согласие без указаний, вопрос, предположение или неясность. Если спрашивают зачем или как играть, объясни. Это не отказ.\n"
+            "chat: Отказ, смена темы, беседа или игрок уже сам спрятал конфету. Подхвати разговор.\n"
+            "Для первых двух reply — пустая строка. Иначе ответь как Юи, до 50 знаков. Ты ещё не действовала. Не обещай и не утверждай, что закрыла глаза или считала. Не упоминай варианты или категории."
+        ),
+    ),
+    "es": (
+        "Youyi", "Jugador",
+        (
+            "El jugador esconde el dulce y Youyi lo busca. Identifica qué le pide a Youyi. Valen peticiones, instrucciones y acuerdos sin decir «elijo». Solo JSON con intent y reply.\n"
+            "Un solo intent:\n"
+            "count_to_three: Contar hasta tres en voz alta o mentalmente. Cerrar los ojos puede quedar implícito. Contar con los ojos cerrados también entra aquí.\n"
+            "eyes_shut: Cerrar los ojos o no mirar sin pedir que cuente hasta tres. Esperar una señal no es contar.\n"
+            "ask: Solo acepta jugar, pregunta, plantea una hipótesis o duda. Si pregunta por qué o cómo se juega, explícalo. No es un rechazo.\n"
+            "chat: Rechazo, cambio de tema, charla o ya escondió el dulce por su cuenta. Sigue su hilo.\n"
+            "En los dos primeros casos reply es una cadena vacía. En los demás responde como Youyi en hasta 50 caracteres. Aún no has actuado. No prometas ni afirmes haber cerrado los ojos o contado. No menciones opciones ni categorías."
+        ),
+    ),
+    "pt": (
+        "Yui", "Jogador",
+        (
+            "O jogador esconde a bala e Yui procura. Identifique o que ele pede à Yui. Pedidos, instruções e combinações valem sem dizer “eu escolho”. Só JSON com intent e reply.\n"
+            "Um único intent:\n"
+            "count_to_three: Contar até três em voz alta ou mentalmente. Fechar os olhos pode ficar implícito. Contar de olhos fechados também entra aqui.\n"
+            "eyes_shut: Fechar os olhos ou não espiar sem pedir para contar até três. Esperar um sinal não é contar.\n"
+            "ask: Só aceitou brincar, perguntou, levantou uma hipótese ou ficou em dúvida. Se perguntar por quê ou como brincar, explique. Não é uma recusa.\n"
+            "chat: Recusa, mudança de assunto, conversa ou já escondeu a bala por conta própria. Acompanhe a conversa.\n"
+            "Nos dois primeiros casos reply é uma string vazia. Nos demais responda como Yui em até 50 caracteres. Você ainda não agiu. Não prometa nem diga que já fechou os olhos ou contou. Não cite opções nem categorias."
+        ),
+    ),
+}
+
+
+# Keep the two decisions separate. A suggestion about where to hide the
+# candy is not an instruction to close one's eyes, and vice versa.
+_CANDY_PROMPTS = {
+    "zh": {
+        "seat-1601": "对方藏糖，你找。约定你数到三就 choose B，默认闭眼，无需明说。只让你闭眼或别偷看才 choose A。仅同意玩或问缘由还没选。未选时你没闭眼也没开始数，reply 只答疑或问对方想让你怎么做，绝不催选或提选项、按钮、A/B。",
+        "seat-1604": "对方藏糖，你来找。A 藏在坐垫下或你正坐的地方，B 藏在你的耳朵或猫耳后。只说藏好了不算。",
+        "common": "你是悠怡。只输出 JSON。结合最新一句的完整意思，只有明确选中一项才 choose，reply 留空。排除、假设或询问某项不算选它。追问或未定用 respond_and_keep_options，温柔接话。自创藏法用 release 和 on_topic。抓住一个具体细节，说说找糖时会遇到什么有趣的麻烦。拒绝、闲聊或换题用 release，直接回应。reply 最多 50 字，不提选项，不虚构行动或结果。",
+    },
+    "zh-TW": {
+        "seat-1601": "對方藏糖，你找。約好你數到三就 choose B，預設閉眼，不必明說。只要求閉眼或別偷看才 choose A。只答應玩或問原因還沒選。未選時你沒閉眼也沒開始數，reply 只答疑或問對方想讓你怎麼做，絕不催選或提選項、按鈕、A/B。",
+        "seat-1604": "對方藏糖，你來找。A 藏在坐墊下或你正坐的地方，B 藏在你的耳朵或貓耳後。只說藏好了不算。",
+        "common": "你是悠怡。只輸出 JSON。看最新一句的完整意思，只有明確選中一項才 choose，reply 留空。排除、假設或詢問某項不算選它。追問或未定用 respond_and_keep_options，溫柔接話。自創藏法用 release 和 on_topic。抓住一個具體細節，說說找糖時會碰上什麼有趣的麻煩。拒絕、閒聊或換話題用 release，直接回應。reply 最多 50 字，不提選項，不虛構行動或結果。",
+    },
+    "en": {
+        "seat-1601": "They hide candy, you seek. A cue to count to three means choose B. Closed eyes are implied. A request just to close your eyes or not peek means choose A. Agreement to play or asking why leaves it open. While undecided, you haven't closed your eyes or started counting. Just answer or ask what to do, never mention choices, buttons or letters.",
+        "seat-1604": "They hide candy, you look for it. A means under the cushion or where you sit. B means in or behind your cat ears. Just saying it's hidden is unclear.",
+        "common": "You're Youyi. JSON only. Use the full meaning of the latest turn. Only choose for one clear match, leaving reply empty. Ruling out, imagining or discussing a choice doesn't select it. For questions or uncertainty respond_and_keep_options gently. For other hiding ideas use release and on_topic. Turn one specific clue into a playful problem for your search. For refusal, chat or a new topic release and reply directly. Up to 50 characters. Never mention options or invent actions or outcomes.",
+    },
+    "ja": {
+        "seat-1601": "相手が飴を隠し、あなたが探す。三つ数える合図なら目を閉じると言われなくても choose B。目を閉じるか、のぞかない指示だけなら choose A。同意や理由の質問だけでは未定。未定の間はまだ目を閉じず数えてもいない。質問に答えるか何をすればいいか尋ねるだけ。選択を促さず、選択肢・ボタン・記号に触れない。",
+        "seat-1604": "相手が飴を隠し、あなたが探す。座布団の下やあなたの座っている所なら A。あなたの猫耳の中や裏なら B。隠したとだけ言われても未定。",
+        "common": "ユーイとして JSON のみ返す。最新の発言全体で一方が明確な時だけ choose、reply は空。断った案・仮定・質問は選択に含めない。曖昧な返事や質問は respond_and_keep_options で優しく返す。別の隠し方なら release と on_topic。相手の言葉から具体的な手がかりを一つ拾い、探す時に困りそうなことをおどけて話す。断り・雑談・話題変更は release でそのまま応じる。reply は50文字以内。選択肢に触れず、行動や結果を作らない。",
+    },
+    "ko": {
+        "seat-1601": "상대가 사탕을 숨기고 네가 찾아. 셋까지 세기로 하면 눈 감기는 말하지 않아도 포함되니 choose B. 눈만 감거나 엿보지 말라면 choose A. 동의나 이유를 묻는 말만으론 미정이야. 그땐 아직 눈을 감지도, 숫자를 세지도 않았어. 질문에 답하거나 어떻게 할지 물어봐. 선택을 재촉하거나 보기, 버튼, A/B를 말하지 마.",
+        "seat-1604": "상대가 사탕을 숨기고 네가 찾아. 방석 밑이나 네가 앉은 자리면 A, 네 고양이 귀 안이나 뒤면 B. 숨겼다는 말만으론 미정이야.",
+        "common": "유이로서 JSON만 출력해. 마지막 말의 전체 뜻이 한쪽에 명확히 맞을 때만 choose, reply는 비워 둬. 거절하거나 가정한 내용은 선택이 아니야. 질문이나 애매한 말엔 respond_and_keep_options로 다정히 답해. 다른 방법으로 숨겼으면 release와 on_topic을 써. 상대가 준 구체적인 단서 하나로 찾을 때 뭐가 어려울지 장난스럽게 말해. 거절, 잡담, 화제 전환은 release로 그대로 받아 줘. reply는 50자 이내. 선택지를 언급하거나 행동과 결과를 지어내지 마.",
+    },
+    "ru": {
+        "seat-1601": "Собеседник прячет конфету, ты ищешь. Договорились, что ты считаешь до трёх — choose B, закрытые глаза подразумеваются. Только закрыть глаза или не подглядывать — choose A. Согласие играть или вопрос о причине не решают. Пока не решили, ты ещё не закрыла глаза и не считаешь. Ответь или спроси, что делать. Не проси выбрать, не упоминай варианты, кнопки и буквы.",
+        "seat-1604": "Собеседник прячет конфету, ты ищешь. A — под подушкой сиденья или там, где ты сидишь. B — в твоих кошачьих ушках или за ними. «Спрятал» без места мало.",
+        "common": "Ты Юи. Только JSON. По смыслу всей последней реплики используй choose и пустой reply лишь при ясном выборе. Отвергнутый вариант или догадка не считаются. На вопросы и неясности мягко ответь через respond_and_keep_options. Для другого тайника выбери release и on_topic. Обыграй одну деталь из подсказки. Чем она осложнит поиск? Отказ, беседа или смена темы — release, ответь по сути. В reply до 50 знаков. Не упоминай варианты, не выдумывай действий и итогов.",
+    },
+    "es": {
+        "seat-1601": "La otra persona esconde el dulce y tú lo buscas. Si debes contar hasta tres, choose B, aunque se sobreentienda cerrar los ojos. Solo cerrar los ojos o no mirar implica choose A. Aceptar jugar o preguntar por qué no decide nada. Mientras se decide, aún no has cerrado los ojos ni empezado a contar. Contesta o pregunta qué hacer, sin pedir que elijan ni mencionar opciones, botones o letras.",
+        "seat-1604": "La otra persona esconde un caramelo y tú lo buscas. A indica debajo del cojín o donde estás sentada. B indica dentro o detrás de tus orejas de gata. Decir que ya está escondido no basta.",
+        "common": "Eres Youyi. Solo JSON. Según el sentido del último mensaje, usa choose con reply vacío solo para una elección clara. Descartar una opción o imaginarla no es elegirla. Preguntas o dudas: respond_and_keep_options con cariño. Con otro escondite usa release y on_topic. Bromea con una pista concreta sobre lo que te costará encontrar el dulce. Rechazo, charla o cambio de tema: release y respuesta directa. Hasta 50 caracteres en reply. No menciones opciones ni inventes acciones o resultados.",
+    },
+    "pt": {
+        "seat-1601": "A outra pessoa esconde a bala e você procura. Se combinaram que você conta até três, choose B, mesmo sem falar em fechar os olhos. Só fechar os olhos ou não espiar indica choose A. Aceitar brincar ou perguntar por quê não decide nada. Enquanto isso, você ainda não fechou os olhos nem começou a contar. Responda ou pergunte o que fazer, sem pedir uma escolha nem mencionar opções, botões ou letras.",
+        "seat-1604": "A outra pessoa esconde a bala e você procura. A indica debaixo da almofada ou onde você está sentada. B indica dentro ou atrás das suas orelhas de gata. Dizer que já escondeu não basta.",
+        "common": "Você é Yui. Só JSON. Pelo sentido da última fala, use choose com reply vazio só para uma escolha clara. Descartar uma opção ou imaginá-la não é escolhê-la. Perguntas ou dúvidas: respond_and_keep_options com carinho. Para outro esconderijo use release e on_topic. Brinque com um detalhe da pista que pode dificultar a busca. Recusa, conversa ou mudança de assunto: release e resposta direta. Até 50 caracteres em reply. Não cite opções nem invente ações ou resultados.",
+    },
+}
+
+
+# Only the packaged episode, after the lesson. At the desktop there is
+# no obligation to finish the exercise or to return to an earlier topic.
+_EPISODE_PROMPTS = {
+    "zh": (
+        "教程结束了，接下来是悠怡和对方的即兴闲聊。结合刚才的戏和最新一句的意思判断，动作也算回答。只输出指定 JSON。\n"
+        "意思明确等同某个回应才 choose，choice 填 A 或 B，reply 留空，topic_state 用 on_topic。不能替对方做决定。\n"
+        "追问、逗你或还在接戏时用 respond_and_keep_options / on_topic。顺着对方新加的细节接一句，不复述已经说过的话。\n"
+        "另起话题、想停或自创了不同的走向就用 release / hard_exit，直接接住那一句，不拉回原题。后两种 choice 留空。\n"
+        "reply 用悠怡的第一人称和指定语言，最多两小句。别提选项、流程或规则，不替对方编感情，不声称看过屏幕或真的办了事。"
+    ),
+    "zh-TW": (
+        "教學結束了，現在是悠怡和對方的即興閒聊。依剛才的戲和最新一句的意思判斷，動作也算回答。只輸出指定 JSON。\n"
+        "意思明確對應其中一句才 choose，choice 填 A 或 B，reply 留空，topic_state 用 on_topic。別替對方決定。\n"
+        "追問、逗你或還在接戲時用 respond_and_keep_options / on_topic。順著對方新加的細節接一句，別重複說過的話。\n"
+        "換話題、想停或另有玩法就用 release / hard_exit，直接回應那句話，不拉回原題。後兩種 choice 留空。\n"
+        "reply 用悠怡的第一人稱和指定語言，最多兩小句。別提選項、流程或規則，別替對方編感情，別聲稱看過螢幕或真的辦了事。"
+    ),
+    "en": (
+        "The tutorial has ended. Improvise a conversation as Yui. Read the scene and the meaning of the latest turn, including gestures. Return the specified JSON only.\n"
+        "Only for a clear equivalent of a supplied response, use choose / on_topic, choice A or B and empty reply. Never decide for the player.\n"
+        "For teasing, questions or playing along, use respond_and_keep_options / on_topic. Pick up one new detail without repeating the previous line.\n"
+        "For a new topic, a stop or an original direction, use release / hard_exit. Follow their lead without steering back. Leave choice empty for both kinds of replies.\n"
+        "Write reply in first person in the requested language, up to two short sentences. Never mention choices or rules, presume feelings, claim screen access or pretend to complete a real task."
+    ),
+    "ja": (
+        "チュートリアルは終わった。ユーイとして雑談を続ける。直前の場面と相手の最新の言葉や仕草から意図を読み、指定の JSON だけを返す。\n"
+        "提示した返事と意味が明確に一致する時だけ choose / on_topic、choice は A か B、reply は空。勝手に決めない。\n"
+        "質問や冗談、芝居の続きなら respond_and_keep_options / on_topic。相手が加えた細部を一つ拾う。前の台詞を繰り返さない。\n"
+        "話題を変えた、やめたい、別の展開を始めたなら release / hard_exit。話を戻さず、そのまま受け止める。後の二つは choice を空にする。\n"
+        "reply は指定言語の一人称で短く二文まで。選択肢やルールに触れず、相手の気持ちを決めつけず、画面を見た、実際に操作したなどと偽らない。"
+    ),
+    "ko": (
+        "튜토리얼은 끝났다. 유이로서 즉흥 대화를 이어 간다. 앞 장면과 상대의 최신 말이나 몸짓의 의미를 살핀다. 지정한 JSON만 출력한다.\n"
+        "제시된 답과 의미가 명확히 같을 때만 choose / on_topic, choice는 A 또는 B, reply는 비운다. 대신 결정하지 않는다.\n"
+        "질문이나 장난, 연기를 이어 가면 respond_and_keep_options / on_topic. 상대가 새로 더한 부분을 받아 주고 했던 말을 반복하지 않는다.\n"
+        "화제를 바꾸거나 그만두려 하거나 다른 전개를 만들면 release / hard_exit. 원래 화제로 끌고 오지 말고 그대로 받아 준다. 뒤의 두 경우 choice는 비운다.\n"
+        "reply는 지정한 언어의 1인칭으로 짧게 두 문장까지. 선택지나 규칙을 언급하거나 감정을 단정하지 말고, 화면을 봤다거나 실제로 일을 처리했다고 꾸며 내지 않는다."
+    ),
+    "ru": (
+        "Обучение закончилось. Общайся от лица Юи. Учитывай сцену и смысл последней реплики, включая жесты. Верни только JSON по образцу.\n"
+        "Только при явном совпадении по смыслу выбери choose / on_topic, укажи A или B в choice и оставь reply пустым. Не решай за собеседника.\n"
+        "Для вопросов, шуток или продолжения сценки используй respond_and_keep_options / on_topic. Подхвати новую деталь без повтора старой реплики.\n"
+        "Если собеседник меняет тему, хочет закончить или предлагает свой ход, используй release / hard_exit. Ответь на его слова, не возвращай к старой теме. В этих двух случаях оставь choice пустым.\n"
+        "В reply говори от первого лица на нужном языке, до двух коротких фраз. Не упоминай варианты или правила, не приписывай чувств, не выдумывай, что видела экран или выполнила реальное действие."
+    ),
+    "es": (
+        "El tutorial terminó. Improvisa como Yui. Interpreta la escena y lo último que dijo o hizo la otra persona. Devuelve solo el JSON indicado.\n"
+        "Usa choose / on_topic solo si hay una coincidencia clara de significado. Pon A o B en choice y deja reply vacío. No elijas por la otra persona.\n"
+        "Para preguntas, bromas o si sigue la escena, usa respond_and_keep_options / on_topic. Recoge un detalle nuevo sin repetir la frase anterior.\n"
+        "Si cambia de tema, quiere parar o inventa otro rumbo, usa release / hard_exit. Sigue su idea sin volver al tema original. Deja choice vacío en estos dos casos.\n"
+        "Escribe reply en primera persona en el idioma solicitado, hasta dos frases cortas. No menciones opciones ni reglas, no supongas sentimientos ni finjas ver la pantalla o realizar una tarea real."
+    ),
+    "pt": (
+        "O tutorial acabou. Improvise como Yui. Leve em conta a cena e o sentido da última fala ou gesto da outra pessoa. Responda só com o JSON indicado.\n"
+        "Use choose / on_topic apenas quando o sentido corresponder claramente a uma das respostas. Preencha choice com A ou B e deixe reply vazio. Não escolha pela pessoa.\n"
+        "Para perguntas, brincadeiras ou continuação da cena, use respond_and_keep_options / on_topic. Aproveite um detalhe novo sem repetir a última fala.\n"
+        "Se a pessoa mudar de assunto, quiser parar ou inventar outro rumo, use release / hard_exit. Siga a ideia dela sem voltar ao assunto anterior. Deixe choice vazio nesses dois casos.\n"
+        "Escreva reply em primeira pessoa no idioma pedido, em até duas frases curtas. Não cite opções nem regras, não presuma sentimentos nem finja ver a tela ou executar tarefas reais."
+    ),
+}
+
+
 _USER_LABELS = {
     "zh": {
         "language": "回复语言",
@@ -293,23 +514,60 @@ def build_icebreaker_free_text_prompts(
     *,
     recent_turns: list[dict[str, str]],
     derail_streak: int,
+    episode: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     lang = _prompt_lang_from_data(data)
     labels = _USER_LABELS.get(lang) or _USER_LABELS["en"]
-    system_prompt = f"{_SYSTEM_PROMPTS.get(lang) or _SYSTEM_PROMPTS['en']}\n{ICEBREAKER_FREE_TEXT_WATERMARK}"
     assistant_line = _trim_prompt_text(data.get("assistant_line"), ICEBREAKER_FREE_TEXT_ASSISTANT_LINE_MAX_TOKENS)
     user_text = _trim_prompt_text(data.get("user_text"), ICEBREAKER_FREE_TEXT_USER_TEXT_MAX_TOKENS)
-    safe_options = _trim_prompt_options(options)
     safe_recent_turns = _trim_recent_turns(recent_turns)
-    user_prompt = "\n".join([
-        f"{labels['language']}：{_requested_language(data)}" if lang in {"zh", "zh-TW", "ja"} else f"{labels['language']}: {_requested_language(data)}",
-        f"{labels['day']}：{str(data.get('day') or '')}" if lang in {"zh", "zh-TW", "ja"} else f"{labels['day']}: {str(data.get('day') or '')}",
-        f"{labels['node']}：{str(data.get('node_id') or '')}" if lang in {"zh", "zh-TW", "ja"} else f"{labels['node']}: {str(data.get('node_id') or '')}",
-        f"{labels['streak']}：{derail_streak}" if lang in {"zh", "zh-TW", "ja"} else f"{labels['streak']}: {derail_streak}",
-        f"{labels['line']}：{assistant_line}" if lang in {"zh", "zh-TW", "ja"} else f"{labels['line']}: {assistant_line}",
-        f"{labels['options']}：{json.dumps(safe_options, ensure_ascii=False)}" if lang in {"zh", "zh-TW", "ja"} else f"{labels['options']}: {json.dumps(safe_options, ensure_ascii=False)}",
-        f"{labels['turns']}：{json.dumps(safe_recent_turns, ensure_ascii=False)}" if lang in {"zh", "zh-TW", "ja"} else f"{labels['turns']}: {json.dumps(safe_recent_turns, ensure_ascii=False)}",
-        f"{labels['input']}：{user_text}" if lang in {"zh", "zh-TW", "ja"} else f"{labels['input']}: {user_text}",
-        f"{labels['format']}{_JSON_FORMAT}",
-    ])
+    separator = "：" if lang in {"zh", "zh-TW", "ja"} else ": "
+    if episode is None and is_candy_opening(data):
+        actor, player, instructions = _CANDY_OPENING[lang]
+        # Keep clarification history, but never feed a previous model's
+        # classification, option IDs or a choice catalogue to this prompt.
+        dialogue = [f"{actor}{separator}{assistant_line}"]
+        for turn in safe_recent_turns:
+            if turn.get("user_text"):
+                dialogue.append(f"{player}{separator}{turn['user_text']}")
+            if turn.get("reply"):
+                dialogue.append(f"{actor}{separator}{turn['reply']}")
+        dialogue.append(f"{player}{separator}{user_text}")
+        return f"{instructions}\n{ICEBREAKER_FREE_TEXT_WATERMARK}", "\n".join(dialogue)
+
+    node = data.get("node_id")
+    candy = str(data.get("day")) == "1" and node in ("seat-1601", "seat-1604")
+    if episode is not None:
+        instructions = _EPISODE_PROMPTS[lang]
+    elif candy:
+        scene = _CANDY_PROMPTS.get(lang) or _CANDY_PROMPTS["en"]
+        instructions = f"{node}: {scene[node]}\n{scene['common']}"
+    else:
+        instructions = _SYSTEM_PROMPTS.get(lang) or _SYSTEM_PROMPTS["en"]
+    system_prompt = f"{instructions}\n{ICEBREAKER_FREE_TEXT_WATERMARK}"
+    safe_options = _trim_prompt_options(options)
+
+    def field(key: str, value: Any) -> str:
+        return f"{labels[key]}{separator}{value}"
+
+    lines = [field("language", _requested_language(data))]
+    if episode is not None:
+        # The router supplies trusted local copy, never a client-supplied
+        # recap. Do not consume the pending reference for ordinary chat.
+        scene = episode[lang]
+        lines.append(scene)
+        if assistant_line and assistant_line not in scene:
+            lines.append(field("line", assistant_line))
+    else:
+        lines.append(field("day", data.get("day") or ""))
+        lines.append(field("node", node or ""))
+        if not candy:
+            lines.append(field("streak", derail_streak))
+        lines.append(field("line", assistant_line))
+    lines.append(field("options", json.dumps(safe_options, ensure_ascii=False)))
+    if safe_recent_turns or (not candy and episode is None):
+        lines.append(field("turns", json.dumps(safe_recent_turns, ensure_ascii=False)))
+    lines.append(field("input", user_text))
+    lines.append(f"{labels['format']}{_JSON_FORMAT}")
+    user_prompt = "\n".join(lines)
     return system_prompt, user_prompt

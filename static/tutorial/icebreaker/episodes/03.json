@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "好嘛，尾巴收好。那我只眨左眼呢？",
+        "pose": "peek",
+        "replies": [
+          "两只眼睛一起眨才行。",
+          "（也冲她眨一下左眼）"
+        ]
+      },
+      "B": {
+        "line": "咦，你怎么往右……尾巴，你指反啦？",
+        "pose": "surprise",
+        "replies": [
+          "你指哪边，我就反着走。",
+          "（回头招招手，等她跟上）"
+        ]
+      },
+      "AA": {
+        "line": "两只一起啊，那我慢慢眨……咦，你人呢？",
+        "pose": "peek",
+        "replies": [
+          "（轻轻戳一下她的右肩）",
+          "（藏到她的尾巴后面）"
+        ]
+      },
+      "AB": {
+        "line": "收到！这回你指挥，我往左走几步？",
+        "pose": "nod",
+        "replies": [
+          "（又眨了两下左眼）",
+          "我只是眼睛里进了根猫毛。"
+        ]
+      },
+      "BA": {
+        "line": "那你可千万、千万别往我这边走哦。",
+        "pose": "aside",
+        "replies": [
+          "（往她身边挪了半步）",
+          "好呀，我就站这儿。"
+        ]
+      },
+      "BB": {
+        "line": "来啦。我试试，把脚步声藏进你的脚步声里。",
+        "pose": "lean",
+        "replies": [
+          "（忽然停下脚步）",
+          "（放慢步子，等她踩准）"
+        ]
+      },
+      "AAA": {
+        "line": "右边！……我在找你，这句可不算指挥。",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "尾巴，别翘起来呀……我还想装没看见呢。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "一、二。正好到你旁边，再眨就撞上啦。",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "搞了半天，是根猫毛在指挥我呀？",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "半步呀……好，剩下半步我来。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "偏偏这句不反着来……我能重说一次吗？",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "刚才多出来的那一小步……就当有只猫路过。",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "对上啦。两个人走，只有一串脚步声。",
+        "pose": "listen"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "好啦，尾巴收好。那我只眨左眼呢？",
+        "pose": "peek",
+        "replies": [
+          "兩隻眼睛要一起眨才行。",
+          "（也對她眨了一下左眼）"
+        ]
+      },
+      "B": {
+        "line": "咦，你怎麼往右……尾巴，你指反了喔？",
+        "pose": "surprise",
+        "replies": [
+          "妳指哪邊，我就往反方向走。",
+          "（回頭招招手，等她跟上來）"
+        ]
+      },
+      "AA": {
+        "line": "一起眨喔，那我慢慢眨……咦？人咧？",
+        "pose": "peek",
+        "replies": [
+          "（輕輕戳一下她的右肩）",
+          "（躲到她的尾巴後面）"
+        ]
+      },
+      "AB": {
+        "line": "收到！換你指揮，我要往左走幾步？",
+        "pose": "nod",
+        "replies": [
+          "（左眼又眨了兩下）",
+          "剛剛有根貓毛跑進我眼睛啦。"
+        ]
+      },
+      "BA": {
+        "line": "那你千萬、千萬不要往我這邊走喔。",
+        "pose": "aside",
+        "replies": [
+          "（往她身邊挪了半步）",
+          "好啊，我就站這裡。"
+        ]
+      },
+      "BB": {
+        "line": "來了。我試試看，把我的腳步聲藏在你的腳步聲裡。",
+        "pose": "lean",
+        "replies": [
+          "（突然停下來）",
+          "（放慢腳步，等她跟上節奏）"
+        ]
+      },
+      "AAA": {
+        "line": "右邊！……我在找你耶，這句不算指揮。",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "尾巴，先別翹起來啦……我還想裝作沒看到耶。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "一、二。剛好走到你旁邊，再眨就要撞上去囉。",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "搞了半天，是一根貓毛在指揮我喔？",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "半步啊……好，剩下那半步我來。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "偏偏這句就不唱反調……可以讓我重講一次嗎？",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "剛剛多出來那一小步……就當有隻貓經過吧。",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "對上了！兩個人走，只有一串腳步聲。",
+        "pose": "listen"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "Fine, tail tucked in. What if I just wink with my left eye?",
+        "pose": "peek",
+        "replies": [
+          "Both eyes at once, please.",
+          "(I wink back with my left eye.)"
+        ]
+      },
+      "B": {
+        "line": "Huh? Why are you going right… Tail, did you point the wrong way?",
+        "pose": "surprise",
+        "replies": [
+          "Whichever way you point, I go the other way.",
+          "(I turn and wave her over, then wait for her to catch up.)"
+        ]
+      },
+      "AA": {
+        "line": "Both eyes? Okay, one nice slow blink… Hey, where’d you go?",
+        "pose": "peek",
+        "replies": [
+          "(I give her right shoulder a little poke.)",
+          "(I duck behind her tail.)"
+        ]
+      },
+      "AB": {
+        "line": "Got it! Your call this time. How many steps to the left?",
+        "pose": "nod",
+        "replies": [
+          "(I wink twice more with my left eye.)",
+          "I just had a cat hair in my eye."
+        ]
+      },
+      "BA": {
+        "line": "In that case, whatever you do, don’t come any closer to me.",
+        "pose": "aside",
+        "replies": [
+          "(I take half a step toward her.)",
+          "Okay. I’ll stay right here."
+        ]
+      },
+      "BB": {
+        "line": "Coming! Let me see if I can hide the sound of my footsteps in yours.",
+        "pose": "lean",
+        "replies": [
+          "(I stop short.)",
+          "(I slow down so she can match my steps.)"
+        ]
+      },
+      "AAA": {
+        "line": "Right! …I was looking for you. That one doesn’t count as giving orders.",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "Tail, stay down! I was gonna pretend I hadn’t spotted you yet.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "One, two. Right next to you! One more wink and I’ll bump into you.",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "So I’ve been taking orders from a cat hair?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Half a step, huh? Okay. I’ll take the other half.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Now you decide to do what I say? Can I try that line again?",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "That one extra step you heard… let’s just say a cat walked by.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "There we go. Two of us walking, just one set of footsteps.",
+        "pose": "listen"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "はーい、しっぽはしまいます。じゃあ、左目だけパチッとするのは？",
+        "pose": "peek",
+        "replies": [
+          "まばたきは両目一緒にね。",
+          "（左目でウインクを返す）"
+        ]
+      },
+      "B": {
+        "line": "あれ、なんで右に……ねえ、しっぽ、指すほう間違えた？",
+        "pose": "surprise",
+        "replies": [
+          "指したのと逆に行くことにしたんだ。",
+          "（振り返って手招きして、追いつくのを待つ）"
+        ]
+      },
+      "AA": {
+        "line": "両目かあ。じゃ、ゆーっくり……あれ？どこ行ったの？",
+        "pose": "peek",
+        "replies": [
+          "（右肩をそっとつつく）",
+          "（しっぽの陰に隠れる）"
+        ]
+      },
+      "AB": {
+        "line": "了解！今度はそっちが指図する番ね。左に何歩行けばいい？",
+        "pose": "nod",
+        "replies": [
+          "（左目でもう二回ウインクする）",
+          "目に猫の毛が入っただけだよ。"
+        ]
+      },
+      "BA": {
+        "line": "じゃあ、絶対、ぜーったい、私のほうに来ちゃダメだよ？",
+        "pose": "aside",
+        "replies": [
+          "（半歩だけそばに寄る）",
+          "うん。じゃ、ここにいるね。"
+        ]
+      },
+      "BB": {
+        "line": "はーい。ねえ、その足音に私の足音、隠せるかな？",
+        "pose": "lean",
+        "replies": [
+          "（ぴたっと足を止める）",
+          "（歩幅を合わせやすいように、ゆっくり歩く）"
+        ]
+      },
+      "AAA": {
+        "line": "右っ！……今のは探してただけだよ。指図してないもん。",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "しっぽ、今はぴんって立たないでよ。もうちょっと気づかないふりさせて。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "いち、に。ちょうど隣だね。もう一回パチッとしたら、ぶつかっちゃうよ。",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "えっ、私、猫の毛一本に指図されてたの？",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "半歩かあ……じゃ、あとの半歩は私ね。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "そこだけ素直に聞いちゃうの？……今の、言い直してもいい？",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "今、一歩だけ余分に聞こえたのは……通りすがりの猫ってことにしといて。",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "ぴったり！ふたりで歩いてるのに、足音はひとりぶんだね。",
+        "pose": "listen"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "알았어, 꼬리도 얌전히. 그럼 왼쪽 눈만 깜빡이는 건?",
+        "pose": "peek",
+        "replies": [
+          "두 눈을 같이 깜빡여야지.",
+          "(나도 유이한테 왼쪽 눈을 찡긋한다)"
+        ]
+      },
+      "B": {
+        "line": "어? 왜 오른쪽으로… 꼬리야, 너 반대로 가리켰어?",
+        "pose": "surprise",
+        "replies": [
+          "네가 가리키는 쪽이랑 반대로 갈 거야.",
+          "(뒤돌아 손짓하며 유이를 기다린다)"
+        ]
+      },
+      "AA": {
+        "line": "둘 다? 그럼 천천히 감았다가… 어, 너 어디 갔어?",
+        "pose": "peek",
+        "replies": [
+          "(오른쪽 어깨를 살짝 찌른다)",
+          "(유이 꼬리 뒤에 숨는다)"
+        ]
+      },
+      "AB": {
+        "line": "알았어! 이번엔 네가 훈수 둬 봐. 왼쪽으로 몇 걸음?",
+        "pose": "nod",
+        "replies": [
+          "(다시 왼쪽 눈을 두 번 찡긋한다)",
+          "그냥 눈에 고양이 털이 들어갔어."
+        ]
+      },
+      "BA": {
+        "line": "그럼 절대로, 절대로 내 쪽으로 오면 안 돼.",
+        "pose": "aside",
+        "replies": [
+          "(유이 쪽으로 반 걸음 다가간다)",
+          "좋아, 여기 가만히 있을게."
+        ]
+      },
+      "BB": {
+        "line": "지금 가! 내 발소리를 네 발소리에 숨겨 볼게.",
+        "pose": "lean",
+        "replies": [
+          "(갑자기 걸음을 멈춘다)",
+          "(유이가 맞춰 걷도록 천천히 걷는다)"
+        ]
+      },
+      "AAA": {
+        "line": "오른쪽! …널 찾는 중이야. 이건 훈수 아니야.",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "꼬리야, 올라가지 마… 나 못 본 척하고 싶단 말이야.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "하나, 둘. 딱 네 옆이네. 한 번 더 깜빡이면 부딪혀.",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "그럼 지금까지 나한테 훈수 둔 게 고양이 털 한 올이야?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "반 걸음이네… 좋아, 나머지 반은 내가 갈게.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "왜 하필 이 말만 그대로 들어… 나 다시 말해도 돼?",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "방금 한 발 더 들린 건… 고양이 한 마리가 지나간 걸로 해 줘.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "맞췄다! 둘이 걷는데 발소리는 하나야.",
+        "pose": "listen"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "Ладно, хвост убрала. А если я только левым глазом подмигну?",
+        "pose": "peek",
+        "replies": [
+          "Моргать только двумя глазами сразу!",
+          "(Подмигиваю ей в ответ левым глазом.)"
+        ]
+      },
+      "B": {
+        "line": "Ой, а ты куда? Направо? Хвост, ты что, стороны перепутал?",
+        "pose": "surprise",
+        "replies": [
+          "Ты показываешь в одну сторону, я иду в другую.",
+          "(Оглядываюсь и машу рукой. Жду, пока она догонит.)"
+        ]
+      },
+      "AA": {
+        "line": "Двумя сразу? Тогда я медленно-медленно… Ой, а ты где?",
+        "pose": "peek",
+        "replies": [
+          "(Легонько тыкаю её в правое плечо.)",
+          "(Прячусь у неё за хвостом.)"
+        ]
+      },
+      "AB": {
+        "line": "Есть! Теперь ты командуешь. Сколько шагов влево?",
+        "pose": "nod",
+        "replies": [
+          "(Ещё два раза подмигиваю левым глазом.)",
+          "Да мне просто в глаз кошачья шерстинка попала."
+        ]
+      },
+      "BA": {
+        "line": "Тогда ты ко мне ни в коем случае не подходи. Ни за что!",
+        "pose": "aside",
+        "replies": [
+          "(Делаю полшага к ней.)",
+          "Хорошо, стою здесь."
+        ]
+      },
+      "BB": {
+        "line": "Бегу! Попробую спрятать свои шаги в твоих.",
+        "pose": "lean",
+        "replies": [
+          "(Вдруг останавливаюсь.)",
+          "(Замедляю шаг, чтобы она попала в такт.)"
+        ]
+      },
+      "AAA": {
+        "line": "Справа! …Я тебя ищу, это не команда.",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "Хвост, не поднимайся! Я ещё хочу притвориться, что никого не вижу.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Раз, два. Вот я и рядом. Ещё раз подмигнёшь, и мы столкнёмся!",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Так это мной всё это время шерстинка командовала?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Полшага… Ладно, вторую половинку я сама.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Ну вот, как раз сейчас и не захотелось сделать наоборот… Можно я ещё раз скажу?",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "Вот этот лишний шажок… Давай считать, что тут кошка пробежала.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "Получилось! Идём вдвоём, а слышно, будто идёт кто-то один.",
+        "pose": "listen"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "Bueno, ya guardé la cola. ¿Y si te guiño el ojo izquierdo?",
+        "pose": "peek",
+        "replies": [
+          "Solo si parpadeas con los dos a la vez.",
+          "(También le guiño el ojo izquierdo.)"
+        ]
+      },
+      "B": {
+        "line": "Pero ¿por qué vas a la derecha? A ver, colita, ¿apuntaste al revés?",
+        "pose": "surprise",
+        "replies": [
+          "Voy al lado contrario del que me señales.",
+          "(Me doy la vuelta y le hago señas para que venga.)"
+        ]
+      },
+      "AA": {
+        "line": "Los dos a la vez… Bueno, parpadeo despacito y… ¿Dónde te metiste?",
+        "pose": "peek",
+        "replies": [
+          "(Le doy un toquecito en el hombro derecho.)",
+          "(Me escondo detrás de su cola.)"
+        ]
+      },
+      "AB": {
+        "line": "¡Entendido! Ahora mandas tú. ¿Cuántos pasos a la izquierda?",
+        "pose": "nod",
+        "replies": [
+          "(Le guiño el ojo izquierdo dos veces más.)",
+          "Solo me entró un pelo de gato en el ojo."
+        ]
+      },
+      "BA": {
+        "line": "Entonces, por nada del mundo se te ocurra acercarte a mí, ¿eh?",
+        "pose": "aside",
+        "replies": [
+          "(Doy medio paso hacia ella.)",
+          "Va, de aquí no me muevo."
+        ]
+      },
+      "BB": {
+        "line": "Ahí voy. A ver si consigo esconder el ruido de mis pasos en los tuyos.",
+        "pose": "lean",
+        "replies": [
+          "(Me paro en seco.)",
+          "(Camino más despacio para que me siga el ritmo.)"
+        ]
+      },
+      "AAA": {
+        "line": "¡A la derecha!… Eso no fue una orden, es que te estaba buscando.",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "Colita, no te levantes… Quería hacer como que no te había visto.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Uno, dos. Justo a tu lado. ¡Otro guiño y me estrello contigo!",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "¿Y resulta que me estaba dando órdenes un pelo de gato?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Medio paso… Bueno, el otro medio lo doy yo.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Justo ahora sí me haces caso… ¿Puedo volver a decirlo?",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "Ese pasito de más… Digamos que pasó un gato por aquí.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "¡Nos salió! Caminamos tú y yo, pero se oyen los pasos de una sola persona.",
+        "pose": "listen"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Tá, vou encolher a cauda. E se eu só piscar o olho esquerdo?",
+        "pose": "peek",
+        "replies": [
+          "Só vale piscar os dois de uma vez.",
+          "(Pisco o olho esquerdo de volta.)"
+        ]
+      },
+      "B": {
+        "line": "Ué, por que você foi pra direita? Ei, cauda, você apontou pro lado errado?",
+        "pose": "surprise",
+        "replies": [
+          "Vou sempre pro lado contrário ao que você apontar.",
+          "(Olho pra trás, aceno e espero você me alcançar.)"
+        ]
+      },
+      "AA": {
+        "line": "Os dois? Então vou piscar bem devagarinho… Ué, cadê você?",
+        "pose": "peek",
+        "replies": [
+          "(Cutuco de leve seu ombro direito.)",
+          "(Me escondo atrás da sua cauda.)"
+        ]
+      },
+      "AB": {
+        "line": "Entendi! Agora você manda. Quantos passos pra esquerda?",
+        "pose": "nod",
+        "replies": [
+          "(Pisco o olho esquerdo mais duas vezes.)",
+          "Só caiu um pelo de gato no meu olho."
+        ]
+      },
+      "BA": {
+        "line": "Então não vem pro meu lado de jeito nenhum, hein? De jeito nenhum!",
+        "pose": "aside",
+        "replies": [
+          "(Chego meio passo mais perto de você.)",
+          "Tá bom, eu fico aqui."
+        ]
+      },
+      "BB": {
+        "line": "Tô indo! Vou pisar na mesma hora que você pra disfarçar o barulho dos meus passos.",
+        "pose": "lean",
+        "replies": [
+          "(Paro de andar de repente.)",
+          "(Ando mais devagar pra você acertar o passo.)"
+        ]
+      },
+      "AAA": {
+        "line": "Direita!… Eu tava te procurando, essa não conta como palpite.",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "Cauda, não levanta agora… Eu ainda queria fingir que não vi.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Um, dois. Cheguei bem do seu lado. Mais uma piscada e eu esbarro em você.",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Quer dizer que eu tava seguindo as ordens de um pelo de gato?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Meio passo, é? Tá bom, eu dou a outra metade.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Justo nessa hora você não faz o contrário… Posso falar de novo?",
+        "pose": "ask"
+      },
+      "BBA": {
+        "line": "Aquele passinho a mais… faz de conta que passou um gato.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "Deu certo! Duas pessoas andando, mas só dá pra ouvir os passos de uma.",
+        "pose": "listen"
+      }
+    }
+  }
+}

@@ -1,0 +1,313 @@
+{
+  "episodes": {
+    "8": {
+      "topic": "My Profile",
+      "intro": "One name is missing from the back of the photo.\nWhat should Youyi call you?",
+      "note": "Open Settings → Character → Character card. Xiaoman is a sample nickname.",
+      "button": "Turn it over",
+      "finish": "A place for you",
+      "lesson": "All characters share My Profile. Add a Nickname to tell them what to call you. Changes to an existing profile may save when you click away.",
+      "choice": [
+        "How will you sign it?",
+        "You can decide later."
+      ],
+      "profile": [
+        "Open My Profile",
+        "Look for the Nickname field."
+      ],
+      "nickname": [
+        "Select Nickname",
+        "We’ll fill in Xiaoman for practice. If the field is missing, use Add Field."
+      ],
+      "save": [
+        "Save the sample nickname",
+        "In the app, all characters share this profile."
+      ],
+      "close": [
+        "Find Nickname, then tap × at the top right",
+        "Leave the space blank for now."
+      ]
+    },
+    "9": {
+      "topic": "Edge Peek",
+      "intro": "When does the train leave?\nYouyi is blocking the last column.",
+      "note": "Desktop Live2D demo. Lock and fade on hover is off so you can drag her.",
+      "button": "Check the itinerary",
+      "finish": "The train leaves at 9:40 AM",
+      "lesson": "Turn on Settings → Avatar → Edge Peek, then drag her to the edge of the screen. If she’s locked, unlock her before dragging her back.",
+      "peek": [
+        "Turn on Edge Peek",
+        "Find it in Settings → Avatar."
+      ],
+      "close": [
+        "Close Settings",
+        "Tap × at the top right. Next, you’ll move Youyi."
+      ],
+      "drag": [
+        "Drag Youyi all the way to the right and release",
+        "Can you see the last column now?"
+      ],
+      "choice": [
+        "Can you see it?",
+        "You can ask her to come back now."
+      ],
+      "pull": [
+        "Drag her back in",
+        "Start on the part of her face you can see."
+      ]
+    },
+    "11": {
+      "topic": "Memory sources",
+      "intro": "You bought strawberry candy for Youyi.\nHow did it become your favorite?",
+      "note": "Open Memory. We’ll trace a sample impression back to its source.",
+      "button": "Take a look",
+      "finish": "That clears it up",
+      "lesson": "Expand an impression in How They See You and select Why this? Some impressions have no source to view, and some can’t be edited.",
+      "profile": [
+        "Open How They See You",
+        "See what she thinks about you."
+      ],
+      "entry": [
+        "Open the strawberry candy entry",
+        "What gave her that idea?"
+      ],
+      "why": [
+        "Select Why this?",
+        "If there’s a source, compare it with the original message."
+      ],
+      "choice": [
+        "Who ate the candy?",
+        "Maybe you both like it."
+      ],
+      "dismiss": [
+        "Close the source panel",
+        "Tap × at the top right of the panel."
+      ],
+      "edit": [
+        "Select Edit on the impression",
+        "Let’s sort out who bought the candy and who ate it."
+      ],
+      "fill": [
+        "Tap the text field",
+        "A sample correction will appear."
+      ],
+      "save": [
+        "Save your edit",
+        "Only the practice entry changes."
+      ]
+    },
+    "12": {
+      "topic": "Temporary bookmark",
+      "intro": "You’re packing for the trip.\nThere goes the doorbell.",
+      "note": "Local text chat. Focus Timer is enabled and you’ve said “Let's work together”. No need to start the timer.",
+      "button": "Keep packing",
+      "finish": "Where did I leave off?",
+      "lesson": "Once confirmed, the bookmark lasts for this work session, up to 8 hours. Leaving work mode or disconnecting clears it. Your chat history stays.",
+      "send": [
+        "Send the practice message",
+        "Tell her what you plan to do next."
+      ],
+      "confirm": [
+        "Select “Yes, go ahead” to keep a bookmark",
+        "Choose “No” to stop here without saving."
+      ],
+      "choice": [
+        "Welcome back",
+        "To pick up where you left off, just ask “Where did I leave off?”"
+      ]
+    },
+    "13": {
+      "topic": "Export chat",
+      "intro": "At 5:59 PM she sends two messages.\nYou want to keep this moment.",
+      "note": "Two sample messages. You’ll see a preview without sending or downloading anything.",
+      "button": "Read the messages",
+      "finish": "Got them both",
+      "lesson": "Choose Export from + in the chat bar. Select the messages you want and tap Export again. Check the preview before saving as a PNG.",
+      "export": [
+        "Choose Export",
+        "Missing? Open + in the chat bar and add it under Arrange."
+      ],
+      "all": [
+        "Only two messages here. Tap Select All",
+        "Usually you can pick just the ones you want."
+      ],
+      "preview": [
+        "Tap Export on the selection bar",
+        "This demo stops at the image preview."
+      ],
+      "choice": [
+        "Which one will you keep?",
+        "She keeps glancing at the clock."
+      ]
+    },
+    "14": {
+      "topic": "Draw & guess",
+      "intro": "Your turn to draw a fish.\nTwo strokes in, she’s ready to guess.",
+      "note": "In the chat bar, open + → Play together → Draw & guess. She draws first. We’ll start on your turn.",
+      "button": "My turn to draw",
+      "finish": "Take it from here",
+      "lesson": "Use Arrange to pin Play together. You can choose No memory at the start. Tap Done to let her guess. After five minutes, your drawing is submitted automatically.",
+      "done": [
+        "Tap Done to let Youyi guess",
+        "Your prompt is “Fish”. Let’s hear her guess."
+      ],
+      "choice": [
+        "What hint will you give her?",
+        "This demo suggests a line. In a game you can type your own."
+      ]
+    }
+  },
+  "voice": {
+    "801": [
+      "My name’s down. What goes next to it?",
+      "I can’t just write “the one who pressed the shutter”!"
+    ],
+    "802": [
+      "Xiaoman.",
+      "Xiaoman!",
+      "…Hehe. That second one was just for me."
+    ],
+    "803": [
+      "I’ll write my name a bit smaller.",
+      "What if you pick a really long one?"
+    ],
+    "804": [
+      "Can I call you that from now on?"
+    ],
+    "805": [
+      "Write it here when you’ve decided."
+    ],
+    "901": [
+      "Can you see it now?",
+      "I mean the schedule…",
+      "Not me!"
+    ],
+    "902": [
+      "Can I borrow just a tiny bit more space?",
+      "…See? Now both ears fit."
+    ],
+    "903": [
+      "Give me a second.",
+      "I tucked my tail in so tight it went numb."
+    ],
+    "904": [
+      "What time do we leave?",
+      "…Oh! Am I blocking the schedule?"
+    ],
+    "905": [
+      "I’ll scoot over."
+    ],
+    "1001": [
+      "The sticker changed all by itself.",
+      "I didn’t even open my mouth!",
+      "…Why are you looking at me?"
+    ],
+    "1002": [
+      "Okay.",
+      "Oh?",
+      "I can take another bite!",
+      "…I didn’t say anything."
+    ],
+    "1003": [
+      "Other people use a stamp. Could I…",
+      "leave a bite mark?"
+    ],
+    "1004": [
+      "My ID photo looks a little bare.",
+      "Can you stick some candy on it?"
+    ],
+    "1005": [
+      "I promise,",
+      "no biting!"
+    ],
+    "1006": [
+      "Right by my mouth.",
+      "A little closer.",
+      "There!"
+    ],
+    "1101": [
+      "I remember you bought it.",
+      "Wait. The one who bought it…",
+      "and the one who ate it…"
+    ],
+    "1102": [
+      "Oh.",
+      "No wonder I remember it sticking to my teeth."
+    ],
+    "1103": [
+      "Don’t change that to “half each” just yet.",
+      "I already ate it all."
+    ],
+    "1104": [
+      "I saved you a strawberry candy!",
+      "Isn’t it your favorite?"
+    ],
+    "1105": [
+      "Did I get that wrong? Let me see."
+    ],
+    "1201": [
+      "Go get the door. I’ll remember what’s left.",
+      "Quiz me when you’re back!"
+    ],
+    "1202": [
+      "Headphones!",
+      "You packed the cable. Just the headphones left."
+    ],
+    "1203": [
+      "Mm-hm! Let me live in your left ear for a day.",
+      "Save the right one for the sea."
+    ],
+    "1204": [
+      "Charging cable’s packed.",
+      "Next up…",
+      "Headphones!"
+    ],
+    "1205": [
+      "You’re back!",
+      "Remember what you were about to grab?"
+    ],
+    "1301": [
+      "Wait!",
+      "If you’re taking a screenshot…",
+      "can you just get the first line?"
+    ],
+    "1302": [
+      "Hang on. Let me add one more thing.",
+      "You did good today."
+    ],
+    "1303": [
+      "Let’s count down together.",
+      "Three,",
+      "two,",
+      "one!",
+      "Time to go home!"
+    ],
+    "1304": [
+      "I wasn't waiting for you to get off work."
+    ],
+    "1305": [
+      "Ten seconds to go."
+    ],
+    "1401": [
+      "Cat!",
+      "…No?",
+      "Then turn the paper upside down for me."
+    ],
+    "1402": [
+      "Oh! Two fish.",
+      "That cat I guessed…",
+      "must be waiting just outside the picture."
+    ],
+    "1403": [
+      "That big blank space next to me…",
+      "did you save it for yourself?"
+    ],
+    "1404": [
+      "Your turn to draw!",
+      "I won’t peek at the prompt. Promise."
+    ],
+    "1405": [
+      "Huh? Those two pointy things…"
+    ]
+  }
+}

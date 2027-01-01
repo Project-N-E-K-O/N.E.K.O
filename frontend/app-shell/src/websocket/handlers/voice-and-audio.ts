@@ -100,19 +100,21 @@ export function createVoiceAndAudioHandlers(services: WebSocketServices) {
         // -------- user_activity --------
         user_activity(response) {
             window.nekoActions?.input();
+            const requestId = response.icebreaker_request_id;
+            const icebreakerRequestId = typeof requestId === 'string' && requestId.trim() ? requestId : undefined;
             var userActivityTurnId = resolveAssistantLifecycleTurnId();
             if (shouldDelayUserActivityCancel(userActivityTurnId)) {
                 logAssistantLifecycle('user_activity:delay_cancel', {
                     turnId: userActivityTurnId,
                     interruptedSpeechId: response.interrupted_speech_id || null
                 });
-                scheduleUserActivityCancel(userActivityTurnId, response.interrupted_speech_id || null);
+                scheduleUserActivityCancel(userActivityTurnId, response.interrupted_speech_id || null, icebreakerRequestId);
             } else {
                 logAssistantLifecycle('user_activity:immediate_cancel', {
                     turnId: userActivityTurnId,
                     interruptedSpeechId: response.interrupted_speech_id || null
                 });
-                applyUserActivityCancel(response.interrupted_speech_id || null, 'user_activity');
+                applyUserActivityCancel(response.interrupted_speech_id || null, 'user_activity', icebreakerRequestId);
             }
         },
 

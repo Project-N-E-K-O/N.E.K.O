@@ -1,0 +1,16 @@
+{
+  "intro": "Youyi quer um pirulito no cartão dela.\nEscolha o adesivo e teste “{variant}”.",
+  "note": "Comece em “{card}” → “{edit}”. Aqui o adesivo vai direto para o lugar, sem alterar seu cartão de verdade.",
+  "begin": "Colar o pirulito",
+  "sugar": "Escolha o pirulito rosa",
+  "sugarNote": "Ele vai parar bem perto da boca dela. No editor, é só arrastar para onde quiser.",
+  "change": "Clique em “{variant}”",
+  "changeNote": "O que será que vai acontecer com o pirulito?",
+  "choice": "O que você vai responder?",
+  "choiceNote": "Escolha uma resposta. Vamos ver quanto tempo ela aguenta.",
+  "second": "Clique de novo em “{variant}”",
+  "secondNote": "Assim o pirulito fica inteirinho de novo.",
+  "endA": "Inteirinho de novo! Será que dura?",
+  "endB": "A mordida é a assinatura da Youyi",
+  "finish": "Em “{card}”, escolha {name} e clique em “{edit}”. Selecione o pirulito e clique em “{variant}”. Gostou? Clique em “{save}”."
+}

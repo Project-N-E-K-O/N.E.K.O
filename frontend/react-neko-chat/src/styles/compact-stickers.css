@@ -339,6 +339,41 @@
   outline-offset: -1px;
 }
 
+/* 聊天窗不使用全局浮动滑块。覆盖 dark-mode.css 的 !important 兜底，
+   让 Chromium 保留自定义滑块，透明边框给细滑块留出拖动空间。 */
+@media (forced-colors: none) {
+  textarea.compact-sticker-textarea {
+    --sticker-scroll-thumb: color-mix(in srgb, var(--nk-hover-ink) 40%, transparent);
+    scrollbar-color: auto !important;
+  }
+
+  textarea.compact-sticker-textarea::-webkit-scrollbar {
+    width: 10px !important;
+  }
+
+  textarea.compact-sticker-textarea::-webkit-scrollbar-track {
+    margin-block: 6px;
+    background: transparent !important;
+  }
+
+  textarea.compact-sticker-textarea::-webkit-scrollbar-thumb {
+    border-inline: 3px solid transparent !important;
+    border-radius: var(--nk-r-pill) !important;
+    background: var(--sticker-scroll-thumb) padding-box !important;
+  }
+
+  textarea.compact-sticker-textarea::-webkit-scrollbar-thumb:hover {
+    background: var(--nk-hover-ink) padding-box !important;
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    textarea.compact-sticker-textarea {
+      scrollbar-width: thin;
+      scrollbar-color: var(--sticker-scroll-thumb) transparent !important;
+    }
+  }
+}
+
 .compact-sticker-vision-note {
   margin: 0;
   color: var(--nk-ink-3);
