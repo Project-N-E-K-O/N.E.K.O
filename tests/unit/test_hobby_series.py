@@ -52,6 +52,18 @@ def test_without_naming_both_finished_works_resolve_to_the_same_pair_after_reope
             assert picture.id == cover.id and picture.content == finished.content
 
 
+def test_unreadable_earlier_story_does_not_block_a_new_cover(tmp_path):
+    book = HobbyLedger(tmp_path, ROLE)
+    story = _story(book)
+    latest = _finish(book, book.visit(DAY, choice="journal", life=True), DAY)
+    with book._db(write=True) as db:
+        db.execute("UPDATE works SET content=CAST(? AS TEXT) WHERE id=?", (b"\xe4\xbd", story.id))
+    cover = _illustrate(book)
+    assert cover.kind == "cover" and (not cover.series or cover.series.story_id == latest.id)
+    with book._db() as db:
+        assert db.execute("SELECT CAST(content AS BLOB) FROM works WHERE id=?", (story.id,)).fetchone()[0] == b"\xe4\xbd"
+
+
 def test_unknown_layout_never_blocks_a_draft_or_rewrites_the_book(tmp_path):
     book = HobbyLedger(tmp_path, ROLE)
     _story(book)

@@ -195,7 +195,11 @@ def consider(
     if not cover or not store.entry(work_id).autonomous:
         return None
     title, edition = cover
+    # Only this optional, bounded lookup tolerates a malformed older print.
+    # Restore the writer's normal decoding even when the query fails.
+    factory = db.text_factory
     try:
+        db.text_factory = hobby_preview.original_text
         recent = _candidates(db, store, work_id, edition)
     except sqlite3.Error as exc:
         # A missing or inaccessible link can leave a plain cover. Busy,
@@ -206,8 +210,10 @@ def consider(
             raise
         store.active_series = work_id, None
         return None
+    finally:
+        db.text_factory = factory
     for gap, row in enumerate(recent):
-        if row["kind"] != "journal" or row["claimed"] is not None:
+        if row["kind"] != "journal" or row["claimed"] is not None or any(isinstance(v, bytes) for v in row):
             continue
         try:
             story = hobby_preview._displayed_work(db, row[:7], None, 0)

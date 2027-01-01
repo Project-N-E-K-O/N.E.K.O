@@ -18,6 +18,14 @@ _MAX_DATABASE = 64 * 1024 * 1024
 _MAX_ROW = 32 * 1024
 
 
+def original_text(raw: bytes) -> str | bytes:
+    """Keep undecodable fields invalid for the existing per-original checks."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+
+
 def _snapshot(work: Work | None) -> dict | None:
     if work is None:
         return None
