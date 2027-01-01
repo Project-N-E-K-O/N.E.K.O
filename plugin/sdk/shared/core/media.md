@@ -48,6 +48,9 @@ Host upload admission uses independent FIFO queues and rolling 60-second
 windows. Images: 4 active, 8 waiting (1 s), 120 requests/plugin, 480/server.
 Videos: 2 active, 4 waiting (5 s), 4 requests/plugin, 16/server.
 One active slot per plugin per type. Charge once at admission, not per chunk.
-Queue rejection, timeout or cancellation before admission consumes no quota.
+Queue rejection or timeout/cancellation of the host's admission wait consumes
+no quota. A plugin-side timeout or cancellation does not notify the host.
+The host may still admit the upload and charge one request. An incomplete
+video can hold its slot until the idle timeout (about 5 seconds).
 An upload that fails after admission still counts.
 Do not retry immediately after rejection. Limits are per plugin server process.

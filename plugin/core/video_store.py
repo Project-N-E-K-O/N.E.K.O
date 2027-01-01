@@ -96,7 +96,8 @@ def _validate(
             or not 0 < video.width * video.height <= 1920 * 1080
             or max(video.width, video.height) > 1920
             or not 0 < (clip.duration or 0) <= 900 * av.time_base
-            or not 0 < (video.average_rate or source_rate) <= 60
+            # Remuxing can round a validated 60 fps source slightly above 60.
+            or not 0 < (source_rate or video.average_rate or 0) <= 60
         ):
             raise ValueError("unsupported video codec, resolution, duration or frame rate")
         if mime in VIDEO_TYPES:
@@ -171,18 +172,34 @@ def read_chunk(token: str, offset: int, count: int) -> bytes:
         return item[2].read(min(count, VIDEO_CHUNK))
 
 
+def _close_temp(file: BinaryIO) -> None:
+    try:
+        file.close()
+    except OSError:
+        # Closing can retry a buffered write that already failed on a full disk.
+        pass
+
+
 async def receive_videos(socket, secret: str, owner: str) -> None:
     prefix = secret.encode() + b":"
     current = None
     pending = None
     deadline = 0.0
     idle_deadline = 0.0
+
+    def discard_pending() -> None:
+        nonlocal pending
+        if pending is not None:
+            try:
+                _close_temp(pending)
+            finally:
+                pending = None
+                VIDEOS.release(owner)
+
     try:
         while True:
             if pending and time.monotonic() >= min(deadline, idle_deadline):
-                pending.close()
-                pending = None
-                VIDEOS.release(owner)
+                discard_pending()
             if not await socket.poll(1000):
                 continue
             frame = await socket.recv()
@@ -205,9 +222,7 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 if not 0 <= offset < size <= MAX_VIDEO_BYTES or len(chunk) != min(VIDEO_CHUNK, size - offset):
                     continue
                 if pending and offset == 0 and key != current[0]:
-                    pending.close()
-                    pending = None
-                    VIDEOS.release(owner)
+                    discard_pending()
                 if pending is None and offset == 0:
                     try:
                         await VIDEOS.acquire(owner)
@@ -233,22 +248,17 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                     result = await asyncio.to_thread(_validate, pending, mime, converted)
                 except BaseException:
                     if converted:
-                        converted.close()
+                        _close_temp(converted)
                     raise
                 if converted:
-                    pending.close()
+                    _close_temp(pending)
                     pending = converted
                 reply = bytes([VIDEO_TYPES.index(result)]) + _publish(owner, pending, result).encode()
                 pending = None
                 VIDEOS.release(owner)
             except Exception:
-                if pending:
-                    pending.close()
-                    pending = None
-                    VIDEOS.release(owner)
+                discard_pending()
             finally:
                 await socket.send(reply)
     finally:
-        if pending:
-            pending.close()
-            VIDEOS.release(owner)
+        discard_pending()

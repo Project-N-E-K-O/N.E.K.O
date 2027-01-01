@@ -79,6 +79,68 @@ def test_remux(fmt, mime, codec, target):
         assert next(clip.decode(video=0)).width == 64
 
 
+def _h264_mkv(rate):
+    import av
+
+    data = BytesIO()
+    with av.open(data, "w", format="matroska") as out:
+        stream = out.add_stream("libx264", rate=rate)
+        stream.width = stream.height = 64
+        frame = av.VideoFrame(64, 64, "yuv420p")
+        for plane in frame.planes:
+            plane.update(bytes(plane.buffer_size))
+        for i in range(60):
+            frame.pts = i
+            out.mux(stream.encode(frame))
+        out.mux(stream.encode())
+    return data
+
+
+def test_mkv_remux_respects_source_rate_limit():
+    import av
+
+    result = BytesIO()
+    assert _validate(_h264_mkv(60), "video/x-matroska", result) == "video/mp4"
+    result.seek(0)
+    with av.open(result) as clip:
+        assert sum(1 for _ in clip.decode(video=0)) == 60
+    with pytest.raises(ValueError, match="frame rate"):
+        _validate(_h264_mkv(61), "video/x-matroska", BytesIO())
+
+
+@pytest.mark.asyncio
+async def test_disk_full_does_not_stop_receiver(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock, call
+    from plugin.core import video_store
+    from plugin.core.media_limits import UploadGate
+
+    gate = UploadGate(1, 0, 4, 4, 1)
+    monkeypatch.setattr(video_store, "VIDEOS", gate)
+    broken = Mock()
+    broken.tell.return_value = 0
+    broken.write.side_effect = OSError(28, "disk full")
+    broken.close.side_effect = OSError(28, "flush failed")
+    good = BytesIO()
+    monkeypatch.setattr(video_store.tempfile, "TemporaryFile", Mock(side_effect=[broken, good]))
+    publish = Mock(return_value="a" * 64)
+    monkeypatch.setattr(video_store, "_publish", publish)
+    data = BytesIO()
+    _validate(_h264_mkv(30), "video/x-matroska", data)
+    packet = bytes(4) + len(data.getvalue()).to_bytes(4) + bytes(1) + data.getvalue()
+    socket = AsyncMock()
+    socket.getsockopt = Mock(return_value=0)
+    socket.poll.side_effect = [True, True, asyncio.CancelledError()]
+    socket.recv.side_effect = [b"secret:" + key * 16 + packet for key in (b"a", b"b")]
+    with pytest.raises(asyncio.CancelledError):
+        await video_store.receive_videos(socket, "secret", "demo")
+    broken.write.assert_called_once()
+    broken.close.assert_called_once()
+    publish.assert_called_once_with("demo", good, "video/mp4")
+    assert socket.send.await_args_list == [call(b"error"), call(bytes(1) + b"a" * 64)]
+    assert not gate._owners
+
+
 @pytest.mark.asyncio
 async def test_new_first_chunk_replaces_interrupted_upload(monkeypatch):
     import asyncio
