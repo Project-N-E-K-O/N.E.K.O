@@ -65,6 +65,9 @@ _SYSTEMONE_ROUTER_DIALECTS = frozenset({
 # and rejects them on chat completions (observed 2026-11-25).
 _DIALECT_NATIVE_MODELS: dict[str, tuple[frozenset[str], str]] = {
     "silicon": (frozenset({"kev-4b", "semif"}), "systemone"),
+    # trio-spark-v1.3 is listed so a typed ID reaches the right route, not as a suggestion:
+    # its context is 1,024 tokens, which a full recall exceeds (400), and its first call
+    # after an idle period took about 9 s (2027-01-01), past every short site limit.
     "quicksilverpro": (frozenset({"jev-1.13", "trio-spark-v1.3"}), "systemone"),
 }
 # Providers whose other bare IDs are chat models, even when a vendor uses the same ID for

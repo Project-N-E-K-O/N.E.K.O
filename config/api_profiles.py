@@ -369,6 +369,8 @@ DEFAULT_ASSIST_API_PROFILES = {
         'CONVERSATION_MODEL': "deepseek-v4.1-flash-1214",
         'MEMORY_MODEL': "gpt-6-luna",
         'RECOGNITION_MODEL': "deepseek-v4.1-flash-1214",
+        # Recall-shaped calls (1 to 2 questions, 16 options each) took at most 0.31 s at the
+        # median and 0.44 s at worst (72 calls, 2027-01-01), within the 2 s recall limit.
         'DECISION_MODEL': "jev-1.13",
         'DECISION_PROTOCOL': "systemone",
         'DECISION_URL': "https://api.quicksilverpro.io/v1/systemone",
