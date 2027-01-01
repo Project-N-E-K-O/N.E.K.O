@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import os
 import re
 import socket
 import urllib.request
@@ -42,6 +41,7 @@ from config.prompts.prompts_nekopower import (
     WEB_FETCH_HTML_OMITTED,
     WEB_FETCH_TRUNCATION_FOOTER,
 )
+from utils.public_dns import is_public_address, is_public_hostname, public_dns_addresses
 from nekopower.runtime.loop.tools import AgentTool
 from nekopower.runtime.tools.base import (
     ToolCallInfo,
@@ -63,26 +63,8 @@ SEARCH_SUMMARY_MAX_CHARS = 800
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _ACCEPT = "text/html,application/xhtml+xml,text/*;q=0.9,application/json;q=0.8"
-_LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
 _REMOVED_TAGS = ("script", "style", "noscript", "template", "iframe", "object", "embed")
 _CHARSET_RE = re.compile(r';\s*charset\s*=\s*"?([^";]+)"?', re.IGNORECASE)
-# Proxy TUN Fake-IP ranges (Clash / Mihomo / Surge / sing-box): RFC 2544
-# benchmarking space (198.18.0.0/15) for IPv4, and fc00::/18 for dual-stack
-# IPv6 Fake-IP when paired with a 198.18.0.0/15 IPv4 answer. Literal URLs in
-# these ranges are still refused by ``check_host_name``; only DNS answers for
-# a non-local domain name may connect through a Fake-IPv4 address.
-_FAKE_IP_V4 = ipaddress.IPv4Network("198.18.0.0/15")
-_FAKE_IP_V6_NETWORKS = (
-    ipaddress.IPv6Network("fc00::/18"),
-    ipaddress.IPv6Network("fdfe:dcba:9876::/64"),
-)
-# Independent IANA-reserved domains probed only when a target hostname resolves
-# into 198.18.0.0/15: a transparent proxy's Fake-IP DNS synthesizes 198.18.x.x
-# for these too, whereas an attacker's DNS record on a non-Fake-IP network cannot.
-_FAKE_IP_PROBE_HOSTS = ("example.com.", "example.org.")
-_FAKE_IP_PROBE_TIMEOUT_SECONDS = 2.0
-
-
 # ---------------------------------------------------------------------------
 # URL and address checks
 # ---------------------------------------------------------------------------
@@ -111,27 +93,6 @@ def parse_fetch_url(raw: str) -> SplitResult:
     return parts
 
 
-def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Return whether ``address`` is routable on the public internet."""
-    if isinstance(address, ipaddress.IPv6Address):
-        mapped = address.ipv4_mapped
-        if mapped is not None:
-            return is_public_address(mapped)
-        if address.sixtofour is not None:
-            return is_public_address(address.sixtofour)
-        if address.teredo is not None:
-            return False
-    return bool(
-        address.is_global
-        and not address.is_multicast
-        and not address.is_reserved
-        and not address.is_loopback
-        and not address.is_link_local
-        and not address.is_private
-        and not address.is_unspecified
-    )
-
-
 def _literal_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         return ipaddress.ip_address(host.strip("[]"))
@@ -147,65 +108,8 @@ def check_host_name(host: str) -> None:
         if not is_public_address(literal):
             raise ToolError(f"blocked URL: {host} is not a public address")
         return
-    if lowered == "localhost" or lowered.endswith(_LOCAL_SUFFIXES) or "." not in lowered:
+    if not is_public_hostname(lowered):
         raise ToolError(f"blocked URL: {host} is not a public host name")
-
-
-def is_fake_ip_v4(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Return whether ``address`` lies in the RFC 2544 range used by transparent proxy Fake-IP DNS."""
-    if isinstance(address, ipaddress.IPv6Address):
-        mapped = address.ipv4_mapped
-        return mapped is not None and mapped in _FAKE_IP_V4
-    return address in _FAKE_IP_V4
-
-
-def _is_fake_ip_v6(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return (
-        isinstance(address, ipaddress.IPv6Address)
-        and address.ipv4_mapped is None
-        and any(address in network for network in _FAKE_IP_V6_NETWORKS)
-    )
-
-
-async def _is_fake_ip_dns_active(target_host: str) -> bool:
-    """Confirm that the host's DNS resolver is actively synthesizing proxy Fake-IPs.
-
-    Without this check, an attacker-controlled domain on a network that routes
-    198.18.0.0/15 directly (RFC 2544 benchmarking/internal services) could point
-    ``web_fetch`` at internal services. When a transparent TUN Fake-IP resolver
-    is active, independent public reference domains also resolve into 198.18.0.0/15.
-    """
-    override = os.environ.get("NEKO_WEB_FETCH_ALLOW_FAKE_IP", "").strip().lower()
-    if override in ("1", "true", "yes"):
-        return True
-    if override in ("0", "false", "no"):
-        return False
-    lowered = target_host.lower().rstrip(".")
-    loop = asyncio.get_running_loop()
-    for probe in _FAKE_IP_PROBE_HOSTS:
-        if probe.rstrip(".") == lowered:
-            continue
-        try:
-            infos = await asyncio.wait_for(
-                loop.getaddrinfo(probe, 443, type=socket.SOCK_STREAM),
-                timeout=_FAKE_IP_PROBE_TIMEOUT_SECONDS,
-            )
-        except (OSError, asyncio.TimeoutError):
-            continue
-        saw_fake_v4 = False
-        saw_private = False
-        for info in infos:
-            try:
-                parsed = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
-            except ValueError:
-                continue
-            if is_fake_ip_v4(parsed):
-                saw_fake_v4 = True
-            elif not is_public_address(parsed) and not _is_fake_ip_v6(parsed):
-                saw_private = True
-        if saw_fake_v4 and not saw_private:
-            return True
-    return False
 
 
 async def resolve_public(host: str, port: int) -> str:
@@ -220,44 +124,23 @@ async def resolve_public(host: str, port: int) -> str:
         infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
         raise ToolError(f"could not resolve {host}: {exc.strerror or exc}") from exc
-    parsed_items: list[tuple[str, ipaddress.IPv4Address | ipaddress.IPv6Address]] = []
+    addresses = []
     for info in infos:
-        text = str(info[4][0])
         try:
-            parsed = ipaddress.ip_address(text.split("%", 1)[0])
+            addresses.append(ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]))
         except ValueError:
             continue
-        parsed_items.append((text, parsed))
-    if not parsed_items:
+    try:
+        candidates = await public_dns_addresses(host, addresses, allow_web_override=True)
+    except ValueError as exc:
+        raise ToolError(f"blocked URL: {host} resolves to {exc}, which is not a public address") from exc
+    if not candidates:
         raise ToolError(f"could not resolve {host}")
-    fake_v4 = [
-        str(parsed.ipv4_mapped if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None else parsed)
-        for _text, parsed in parsed_items
-        if is_fake_ip_v4(parsed)
-    ]
-    public_addresses: list[str] = []
-    for text, parsed in parsed_items:
-        if is_public_address(parsed):
-            public_addresses.append(str(parsed))
-            continue
-        if is_fake_ip_v4(parsed):
-            continue
-        # Dual-stack Fake-IP (e.g. Mihomo / sing-box) can return fc00::/18
-        # alongside 198.18.0.0/15. Only tolerate it when a Fake-IPv4 answer is
-        # present, and never return the IPv6 ULA address to connect to.
-        if fake_v4 and _is_fake_ip_v6(parsed):
-            continue
-        raise ToolError(f"blocked URL: {host} resolves to {text}, which is not a public address")
-    if fake_v4 and not await _is_fake_ip_dns_active(host):
-        raise ToolError(f"blocked URL: {host} resolves to {fake_v4[0]}, which is not a public address")
-    if public_addresses:
-        for candidate in public_addresses:
-            if ":" not in candidate:
-                return candidate
-        return public_addresses[0]
-    if fake_v4:
-        return fake_v4[0]
-    raise ToolError(f"could not resolve {host}")
+    # Prefer native IPv4 as before, including dual-stack proxy configurations.
+    for ip in candidates:
+        if isinstance(ip, ipaddress.IPv4Address):
+            return str(ip)
+    return str(candidates[0])
 
 
 def select_proxy(parts: SplitResult) -> str | None:

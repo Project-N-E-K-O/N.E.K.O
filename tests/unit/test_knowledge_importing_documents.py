@@ -217,6 +217,7 @@ def test_docx_preserves_repeated_paragraphs_and_reports_real_positions():
     ("large.txt", b"1234", SourceLimits(max_document_bytes=3), "document_too_large"),
     ("long.txt", b"1234", SourceLimits(max_document_chars=3), "document_text_too_large"),
     ("binary.txt", b"\x00\x00\x00\x01", SourceLimits(), "invalid_text_encoding"),
+    ("replacement.txt", "坏\ufffd文本".encode(), SourceLimits(), "invalid_text_encoding"),
     ("table.xlsx", b"123", SourceLimits(), "unsupported_document"),
     ("wrong.pdf", b"123", SourceLimits(), "invalid_pdf"),
 ])

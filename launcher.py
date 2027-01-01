@@ -33,6 +33,13 @@ if __name__ == "__main__":
     from multiprocessing import freeze_support as _freeze_support
 
     _freeze_support()
+    if sys.argv[1:] == ["--neko-platform-document-worker"]:
+        # The packaged executable is not a Python CLI. Consume the worker
+        # request before loading dotenv, smoke modes or the desktop runtime.
+        from utils.platform_document_worker import worker_main
+
+        worker_main()
+        raise SystemExit(0)
     # Local development overrides live in the git-ignored project .env.  Load
     # them before any config module is imported so a normal manual launch uses
     # the same settings as every spawned backend process.

@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import pytest
@@ -546,6 +547,44 @@ async def test_a_public_name_resolves_to_the_checked_address(monkeypatch) -> Non
     assert await web.resolve_public("one.example.com", 443) == "1.1.1.1"
 
 
+@pytest.mark.parametrize("count", [4, 10])
+async def test_concurrent_web_fetch_shares_fake_ip_probe(monkeypatch, count):
+    import socket
+    import httpx2 as httpx
+
+    release = threading.Event()
+    targets, probes = [], []
+    answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.42", 443))]
+
+    async def lookup(host, port, **kwargs):
+        targets.append(host)
+        if len(targets) == count:
+            asyncio.get_running_loop().call_soon(release.set)
+        return answer
+
+    def probe(host, port, **kwargs):
+        probes.append(host)
+        assert release.wait(5)
+        return answer
+
+    async def send(self, request, **kwargs):
+        assert request.url.host == "198.18.0.42"
+        return httpx.Response(200, text="OK", request=request)
+
+    monkeypatch.delenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", raising=False)
+    monkeypatch.setattr(web, "select_proxy", lambda _: None)
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    monkeypatch.setattr(socket, "getaddrinfo", probe)
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    try:
+        results = await asyncio.gather(*(web.web_fetch(f"https://page{i}.example.test/") for i in range(count)),
+                                       return_exceptions=True)
+    finally:
+        release.set()
+    assert sum("HTTP 200" in str(result) for result in results) == count, results
+    assert probes == ["example.com."]
+
+
 async def test_a_public_name_resolving_to_proxy_fake_ip_is_allowed_while_literals_stay_blocked(monkeypatch) -> None:
     import socket
 
@@ -557,35 +596,41 @@ async def test_a_public_name_resolving_to_proxy_fake_ip_is_allowed_while_literal
     with pytest.raises(ToolError, match="blocked URL"):
         await web.resolve_public("198.18.0.1", 80)
 
+    def mock_dns(lookup):
+        # Target DNS runs on the loop; independent probes use a dedicated pool.
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", AsyncMock(side_effect=lookup))
+        monkeypatch.setattr(socket, "getaddrinfo", lookup)
+
+    monkeypatch.delenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", raising=False)
     # A public domain resolved through a transparent TUN proxy's Fake-IP DNS succeeds.
-    async def fake_v4_only(host, port, **kwargs):  # noqa: ANN001, ANN003, ANN202
+    def fake_v4_only(host, port, **kwargs):  # noqa: ANN001, ANN003, ANN202
         del host, kwargs
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.42", port))]
 
-    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake_v4_only)
+    mock_dns(fake_v4_only)
     assert await web.resolve_public("example.com", 443) == "198.18.0.42"
 
     # Dual-stack Fake-IP (198.18.0.0/15 + fc00::/18) resolves to the Fake-IPv4, never the ULA IPv6.
-    async def fake_dual_stack(host, port, **kwargs):  # noqa: ANN001, ANN003, ANN202
+    def fake_dual_stack(host, port, **kwargs):  # noqa: ANN001, ANN003, ANN202
         del host, kwargs
         return [
             (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fc00::42", port, 0, 0)),
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.19.1.5", port)),
         ]
 
-    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake_dual_stack)
+    mock_dns(fake_dual_stack)
     assert await web.resolve_public("example.com", 443) == "198.19.1.5"
 
     # Mihomo's documented Fake-IPv6 prefix (fdfe:dcba:9876::/64) paired with 198.18.0.0/15
     # also succeeds, while arbitrary private ULAs (e.g. fd12::1) remain blocked.
-    async def fake_dual_stack_mihomo(host, port, **kwargs):  # noqa: ANN001, ANN003, ANN202
+    def fake_dual_stack_mihomo(host, port, **kwargs):  # noqa: ANN001, ANN003, ANN202
         del host, kwargs
         return [
             (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fdfe:dcba:9876::1", port, 0, 0)),
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.42", port)),
         ]
 
-    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake_dual_stack_mihomo)
+    mock_dns(fake_dual_stack_mihomo)
     assert await web.resolve_public("example.com", 443) == "198.18.0.42"
 
     async def fake_v4_with_unrelated_ula(host, port, **kwargs):  # noqa: ANN001, ANN003, ANN202
@@ -624,22 +669,21 @@ async def test_a_public_name_resolving_to_proxy_fake_ip_is_allowed_while_literal
     # an attacker-controlled domain returning 198.18.x.x is blocked, and probes use absolute FQDNs.
     probed_hosts: list[str] = []
 
-    async def attacker_only_fake_ip(host, port, **kwargs):  # noqa: ANN001, ANN003, ANN202
+    def attacker_only_fake_ip(host, port, **kwargs):  # noqa: ANN001, ANN003, ANN202
         del kwargs
         probed_hosts.append(host)
         if host == "evil.attacker.test":
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.1.50", port))]
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
 
-    monkeypatch.delenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", raising=False)
-    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", attacker_only_fake_ip)
+    mock_dns(attacker_only_fake_ip)
     with pytest.raises(ToolError, match="resolves to 198.18.1.50, which is not a public address"):
         await web.resolve_public("evil.attacker.test", 8080)
     assert any(h.endswith(".") for h in probed_hosts if h != "evil.attacker.test")
 
     # Explicit opt-out env var forces refusal even when Fake-IP DNS is active.
     monkeypatch.setenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", "0")
-    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake_v4_only)
+    mock_dns(fake_v4_only)
     with pytest.raises(ToolError, match="resolves to 198.18.0.42, which is not a public address"):
         await web.resolve_public("example.com", 443)
 
