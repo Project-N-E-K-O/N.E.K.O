@@ -1020,13 +1020,16 @@ class ChildTransport:
         if not 0 < size <= MAX_VIDEO_BYTES:
             raise ValueError("video must be between 1 byte and 512 MiB")
         format_id = bytes([VIDEO_INPUTS.index(mime)])
-        prefix = self._uplink_token.encode() + b":" + secrets.token_bytes(16)
+        request_key = secrets.token_bytes(16)
+        prefix = self._uplink_token.encode() + b":" + request_key
         with zmq.asyncio.Context.instance().socket(zmq.REQ) as sock:
             sock.setsockopt(zmq.LINGER, 0)
             sock.setsockopt(zmq.MAXMSGSIZE, 512)
             sock.connect(self.video_endpoint)
             async with asyncio.timeout(timeout):
                 for offset in range(0, size, VIDEO_CHUNK):
+                    if self._closed:
+                        raise RuntimeError("video transport closed during upload")
                     header = offset.to_bytes(4) + size.to_bytes(4)
                     count = min(VIDEO_CHUNK, size - offset)
                     chunk = (data[offset:offset + count] if isinstance(data, bytes)
@@ -1035,6 +1038,8 @@ class ChildTransport:
                         raise ValueError("video changed during upload")
                     await sock.send(prefix + header + format_id + chunk)
                     reply = await sock.recv()
+                    if self._closed:
+                        raise RuntimeError("video transport closed during upload")
                     if reply.startswith(b"error:"):
                         raise RuntimeError(reply[6:].decode("ascii", "replace"))
                     if reply == b"error":
@@ -1045,6 +1050,9 @@ class ChildTransport:
                 token = reply[1:].decode("ascii")
                 if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
                     raise RuntimeError("invalid video response")
+                await sock.send(prefix + b"\xff")
+                if await sock.recv() != b"ok":
+                    raise RuntimeError("video upload was not committed")
                 return {"type": "video", "mime": mime, "url": f"/media/video/{token}"}
 
     async def send_image(

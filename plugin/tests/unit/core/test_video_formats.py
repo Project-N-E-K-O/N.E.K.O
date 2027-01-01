@@ -108,10 +108,96 @@ def test_mkv_remux_respects_source_rate_limit():
         _validate(_h264_mkv(61), "video/x-matroska", BytesIO())
 
 
+def test_mkv_remuxed_to_mp4_can_be_uploaded_again():
+    import av
+
+    remuxed = BytesIO()
+    assert _validate(_h264_mkv(60), "video/x-matroska", remuxed) == "video/mp4"
+    remuxed.seek(0)
+    with av.open(remuxed) as clip:
+        assert float(clip.streams.video[0].average_rate) > 60
+        assert float(clip.streams.video[0].base_rate) == 60
+        assert sum(1 for _ in clip.decode(video=0)) == 60
+    remuxed.seek(0)
+    assert _validate(remuxed, "video/mp4") == "video/mp4"
+
+
+def test_unconfirmed_upload_expiry_preserves_existing_cache(monkeypatch):
+    import time
+
+    from plugin.core import video_store
+
+    old = BytesIO(b"previously confirmed")
+    unconfirmed = BytesIO(b"client timed out")
+    key = b"u" * 16
+    monkeypatch.setattr(video_store, "_clips", {
+        "old": (time.monotonic() + 30, "demo", old, "video/mp4"),
+    })
+    monkeypatch.setattr(video_store, "_pending_confirmations", {
+        key: ("unconfirmed", "demo", unconfirmed, "video/mp4"),
+    })
+
+    video_store._expire_unconfirmed(key)
+
+    assert "old" in video_store._clips
+    assert "unconfirmed" not in video_store._clips
+    assert unconfirmed.closed
+    assert not old.closed
+    old.close()
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires POSIX fork")
+def test_forked_process_drops_inherited_video_cache():
+    import os
+    import signal
+    import select
+    import time
+
+    from plugin.core import video_store
+
+    token = "f" * 64
+    data = BytesIO(b"private video")
+    staged = BytesIO(b"unconfirmed video")
+    video_store._track_temp(data)
+    video_store._track_temp(staged)
+    video_store._clips[token] = (time.monotonic() + 30, "owner", data, "video/mp4")
+    pending_key = b"p" * 16
+    video_store._pending_confirmations[pending_key] = ("pending", "owner", staged, "video/mp4")
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(read_fd)
+        valid = (
+            video_store.video_size(token, "owner") is None
+            and pending_key not in video_store._pending_confirmations
+            and data.closed
+            and staged.closed
+        )
+        os.write(write_fd, b"ok" if valid else b"failed")
+        os._exit(0)
+    os.close(write_fd)
+    try:
+        assert select.select([read_fd], [], [], 5)[0], "fork child did not finish"
+        assert os.read(read_fd, 16) == b"ok"
+        assert video_store.video_size(token, "owner") == len(b"private video")
+        assert not data.closed
+    finally:
+        os.close(read_fd)
+        video_store._clips.pop(token, None)
+        video_store._pending_confirmations.pop(pending_key, None)
+        video_store._close_temp(data)
+        video_store._close_temp(staged)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
+
+
 @pytest.mark.asyncio
 async def test_disk_full_does_not_stop_receiver(monkeypatch):
     import asyncio
-    from unittest.mock import AsyncMock, Mock, call
+    from unittest.mock import ANY, AsyncMock, Mock, call
     from plugin.core import video_store
     from plugin.core.media_limits import UploadGate
 
@@ -130,14 +216,21 @@ async def test_disk_full_does_not_stop_receiver(monkeypatch):
     packet = bytes(4) + len(data.getvalue()).to_bytes(4) + bytes(1) + data.getvalue()
     socket = AsyncMock()
     socket.getsockopt = Mock(return_value=0)
-    socket.poll.side_effect = [True, True, asyncio.CancelledError()]
-    socket.recv.side_effect = [b"secret:" + key * 16 + packet for key in (b"a", b"b")]
+    socket.poll.side_effect = [True, True, True, asyncio.CancelledError()]
+    socket.recv.side_effect = [
+        b"secret:" + b"a" * 16 + packet,
+        b"secret:" + b"b" * 16 + packet,
+        b"secret:" + b"b" * 16 + b"\xff",
+    ]
     with pytest.raises(asyncio.CancelledError):
         await video_store.receive_videos(socket, "secret", "demo")
     broken.write.assert_called_once()
     broken.close.assert_called_once()
-    publish.assert_called_once_with("demo", good, "video/mp4")
-    assert socket.send.await_args_list == [call(b"error"), call(bytes(1) + b"a" * 64)]
+    publish.assert_called_once_with("demo", good, "video/mp4", token=ANY)
+    assert socket.send.await_args_list[0] == call(b"error")
+    assert len(socket.send.await_args_list[1].args[0]) == 65
+    assert socket.send.await_args_list[1].args[0][0] == 0
+    assert socket.send.await_args_list[2] == call(b"ok")
     assert not gate._owners
 
 

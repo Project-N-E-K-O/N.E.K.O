@@ -15,6 +15,47 @@ from plugin.core import zmq_transport
 _PICKLE_EXECUTED = False
 
 
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_video_upload_stops_when_transport_closes_between_chunks(monkeypatch):
+    from plugin.sdk.shared.core.media import VIDEO_CHUNK
+
+    transport = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    transport._closed = False
+    transport.video_endpoint = "inproc://video"
+    transport._uplink_token = "secret"
+    sent = []
+
+    class Socket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def setsockopt(self, *_args):
+            pass
+
+        def connect(self, *_args):
+            pass
+
+        async def send(self, payload):
+            sent.append(payload)
+
+        async def recv(self):
+            transport._closed = True
+            return b"next"
+
+    class Context:
+        def socket(self, *_args):
+            return Socket()
+
+    monkeypatch.setattr(zmq.asyncio.Context, "instance", lambda: Context())
+    with pytest.raises(RuntimeError, match="closed during upload"):
+        await transport._send_video(b"x" * (VIDEO_CHUNK + 1), 1, "video/mp4")
+    assert len(sent) == 1
+
+
 def _mark_pickle_executed() -> dict[str, object]:
     global _PICKLE_EXECUTED
     _PICKLE_EXECUTED = True

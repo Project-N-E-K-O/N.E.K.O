@@ -1097,6 +1097,7 @@
         "imagePreviewLabel": "[이미지]",
         "videoPreviewLabel": "[동영상]",
         "videoUnavailable": "동영상이 만료되었거나 이 기기에서 지원되지 않습니다.",
+        "videoRetry": "다시 시도",
         "cardPreviewLabel": "[카드]",
         "copyCode": "복사",
         "codeCopied": "복사됨",

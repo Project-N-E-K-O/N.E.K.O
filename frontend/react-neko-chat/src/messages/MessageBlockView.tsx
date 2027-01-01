@@ -48,11 +48,19 @@ export function isGuideMessage(message: ChatMessage) {
 
 function ChatVideo({ url }: { url: string }) {
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   if (failed) {
-    return <span role="status">{i18n('chat.videoUnavailable', 'Video expired or unsupported on this device.')}</span>;
+    return (
+      <span role="status">
+        {i18n('chat.videoUnavailable', 'Video expired or unsupported on this device.')}{' '}
+        <button type="button" onClick={() => { setFailed(false); setAttempt(value => value + 1); }}>
+          {i18n('chat.videoRetry', 'Retry')}
+        </button>
+      </span>
+    );
   }
   return (
-    <video controls playsInline preload="none" src={url}
+    <video key={attempt} controls playsInline preload="none" src={url}
       onError={() => setFailed(true)}
       onLoadedMetadata={event => {
         if (!event.currentTarget.videoWidth) setFailed(true);

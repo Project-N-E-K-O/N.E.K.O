@@ -43,6 +43,9 @@ Do not rely on chat history for persistent storage.
 Video uses a separate acknowledged transport with 512 KiB chunks and
 temporary files. One active upload per plugin, two per server, 120 seconds
 per transfer, 5 seconds idle between chunks; no fallback to the JPEG lane.
+Validated video enters the shared cache only after the plugin confirms receipt
+of the upload result. If the caller times out before that confirmation, the
+temporary result is discarded after 5 seconds and does not evict cached clips.
 
 Host upload admission uses independent FIFO queues and rolling 60-second
 windows. Images: 4 active, 8 waiting (1 s), 120 requests/plugin, 480/server.

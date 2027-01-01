@@ -1097,6 +1097,7 @@
         "imagePreviewLabel": "[Imagem]",
         "videoPreviewLabel": "[Vídeo]",
         "videoUnavailable": "O vídeo expirou ou este dispositivo não o suporta.",
+        "videoRetry": "Tentar novamente",
         "cardPreviewLabel": "[Cartão]",
         "copyCode": "Copiar",
         "codeCopied": "Copiado",

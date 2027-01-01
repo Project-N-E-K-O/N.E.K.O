@@ -1097,6 +1097,7 @@
         "imagePreviewLabel": "[画像]",
         "videoPreviewLabel": "[動画]",
         "videoUnavailable": "動画の期限が切れたか、この端末では再生できません。",
+        "videoRetry": "再試行",
         "cardPreviewLabel": "[カード]",
         "copyCode": "コピー",
         "codeCopied": "コピー済み",

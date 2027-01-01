@@ -1097,6 +1097,7 @@
         "imagePreviewLabel": "[Изображение]",
         "videoPreviewLabel": "[Видео]",
         "videoUnavailable": "Срок действия видео истёк или устройство его не поддерживает.",
+        "videoRetry": "Повторить",
         "cardPreviewLabel": "[Карточка]",
         "copyCode": "Копировать",
         "codeCopied": "Скопировано",

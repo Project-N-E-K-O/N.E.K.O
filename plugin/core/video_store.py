@@ -1,5 +1,6 @@
 """Temporary, capability-addressed clips. Independent of the image budget."""
 import asyncio
+import os
 import tempfile
 from typing import BinaryIO
 import secrets
@@ -12,7 +13,10 @@ from plugin.core.media_limits import VIDEOS
 from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_INPUTS, VIDEO_TYPES
 
 _clips: dict[str, tuple[float, str, BinaryIO, str]] = {}
+_pending_confirmations: dict[bytes, tuple[str, str, BinaryIO, str]] = {}
 _lock = threading.Lock()
+_open_files: set[BinaryIO] = set()
+_open_files_lock = threading.Lock()
 
 _CACHE_BYTES = 2 * 1024**3
 _TTL = 3600
@@ -96,8 +100,8 @@ def _validate(
             or not 0 < video.width * video.height <= 1920 * 1080
             or max(video.width, video.height) > 1920
             or not 0 < (clip.duration or 0) <= 900 * av.time_base
-            # Remuxing can round a validated 60 fps source slightly above 60.
-            or not 0 < (source_rate or video.average_rate or 0) <= 60
+            # Prefer the source rate, then nominal base rate, over duration-rounded average rate.
+            or not 0 < (source_rate or video.base_rate or video.average_rate or 0) <= 60
         ):
             raise ValueError("unsupported video codec, resolution, duration or frame rate")
         if mime in VIDEO_TYPES:
@@ -130,21 +134,24 @@ def _validate(
 def _expire(token: str) -> None:
     with _lock:
         record = _clips.pop(token, None)
-        if record:
-            record[2].close()
+    if record:
+        _close_temp(record[2])
 
 
-def _publish(owner: str, data: BinaryIO, mime: str = "video/mp4") -> str:
-    token = secrets.token_hex(32)
+def _publish(owner: str, data: BinaryIO, mime: str = "video/mp4", *, token: str | None = None) -> str:
+    token = token or secrets.token_hex(32)
+    evicted = []
     with _lock:
         owned = [key for key, (_, name, _, _) in _clips.items() if name == owner]
         if len(owned) >= 4:
-            _clips.pop(owned[0])[2].close()
+            evicted.append(_clips.pop(owned[0])[2])
         size = data.seek(0, 2)
         while _clips and (len(_clips) >= 8 or
                           size + sum(f.seek(0, 2) for _, _, f, _ in _clips.values()) > _CACHE_BYTES):
-            _clips.pop(next(iter(_clips)))[2].close()
+            evicted.append(_clips.pop(next(iter(_clips)))[2])
         _clips[token] = time.monotonic() + _TTL, owner, data, mime
+    for file in evicted:
+        _close_temp(file)
     asyncio.get_running_loop().call_later(_TTL, _expire, token)
     return token
 
@@ -178,6 +185,40 @@ def _close_temp(file: BinaryIO) -> None:
     except OSError:
         # Closing can retry a buffered write that already failed on a full disk.
         pass
+    finally:
+        with _open_files_lock:
+            _open_files.discard(file)
+
+
+def _track_temp(file: BinaryIO) -> BinaryIO:
+    with _open_files_lock:
+        _open_files.add(file)
+    return file
+
+
+def _drop_inherited_videos() -> None:
+    global _lock, _open_files_lock
+    _lock = threading.Lock()
+    _open_files_lock = threading.Lock()
+    for file in tuple(_open_files):
+        try:
+            getattr(file, "raw", file).close()
+        except Exception:
+            pass
+    _open_files.clear()
+    _clips.clear()
+    _pending_confirmations.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_drop_inherited_videos)
+
+
+def _expire_unconfirmed(key: bytes) -> None:
+    with _lock:
+        record = _pending_confirmations.pop(key, None)
+    if record:
+        _close_temp(record[2])
 
 
 async def receive_videos(socket, secret: str, owner: str) -> None:
@@ -196,6 +237,15 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 pending = None
                 VIDEOS.release(owner)
 
+    def discard_unconfirmed() -> None:
+        with _lock:
+            records = [record for record in _pending_confirmations.values() if record[1] == owner]
+            for key, record in tuple(_pending_confirmations.items()):
+                if record[1] == owner:
+                    _pending_confirmations.pop(key, None)
+        for record in records:
+            _close_temp(record[2])
+
     try:
         while True:
             if pending and time.monotonic() >= min(deadline, idle_deadline):
@@ -212,6 +262,21 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 if not secrets.compare_digest(frame[:len(prefix)], prefix):
                     continue
                 packet = memoryview(frame)[len(prefix):]
+                if len(packet) == 17 and packet[16] == 0xFF:
+                    key = bytes(packet[:16])
+                    with _lock:
+                        record = _pending_confirmations.pop(key, None)
+                    if record:
+                        token, pending_owner, data, result = record
+                        try:
+                            _publish(pending_owner, data, result, token=token)
+                        except Exception:
+                            _close_temp(data)
+                            raise
+                        reply = b"ok"
+                    else:
+                        reply = b"error"
+                    continue
                 key = bytes(packet[:16])
                 offset = int.from_bytes(packet[16:20])
                 size = int.from_bytes(packet[20:24])
@@ -230,7 +295,7 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                         reply = b"error:" + (str(exc) or "media queue timeout").encode()
                         continue
                     try:
-                        pending = tempfile.TemporaryFile()
+                        pending = _track_temp(tempfile.TemporaryFile())
                     except BaseException:
                         VIDEOS.release(owner)
                         raise
@@ -243,7 +308,7 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                     idle_deadline = time.monotonic() + 5
                     reply = b"next"
                     continue
-                converted = tempfile.TemporaryFile() if mime not in VIDEO_TYPES else None
+                converted = _track_temp(tempfile.TemporaryFile()) if mime not in VIDEO_TYPES else None
                 try:
                     result = await asyncio.to_thread(_validate, pending, mime, converted)
                 except BaseException:
@@ -253,7 +318,11 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 if converted:
                     _close_temp(pending)
                     pending = converted
-                reply = bytes([VIDEO_TYPES.index(result)]) + _publish(owner, pending, result).encode()
+                token = secrets.token_hex(32)
+                with _lock:
+                    _pending_confirmations[key] = token, owner, pending, result
+                asyncio.get_running_loop().call_later(5, _expire_unconfirmed, key)
+                reply = bytes([VIDEO_TYPES.index(result)]) + token.encode()
                 pending = None
                 VIDEOS.release(owner)
             except Exception:
@@ -262,3 +331,4 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 await socket.send(reply)
     finally:
         discard_pending()
+        discard_unconfirmed()

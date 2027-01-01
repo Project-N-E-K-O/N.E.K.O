@@ -1097,6 +1097,7 @@
         "imagePreviewLabel": "[Imagen]",
         "videoPreviewLabel": "[Vídeo]",
         "videoUnavailable": "El vídeo ha caducado o este dispositivo no lo admite.",
+        "videoRetry": "Reintentar",
         "cardPreviewLabel": "[Tarjeta]",
         "copyCode": "Copiar",
         "codeCopied": "Copiado",
