@@ -38,7 +38,7 @@ import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCata
 import { readCompactMotionMs } from './compact/compactMotion';
 import { COMPACT_TOOLBAR_MAX_ITEMS } from './compact/toolbar/compactToolbarItems';
 import { NekoIcon } from './ui/NekoIcon';
-import { LifeSurface } from './life/LifeSurface';
+import { LifePage, LifeSurface } from './life/LifeSurface';
 import { createCompactPointerGuard, type CompactPointerGuard } from './compact/compactPointerGuard';
 import {
   COMPACT_SURFACE_LINE_HEIGHT,
@@ -216,9 +216,11 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
   return (
     <PowerDetailContext.Provider value={props.onOpenPowerDetail}>
       <ChatScreenVisibilityProvider messages={props.messages || defaultMessages}>
-        {props.chatSurfaceMode === 'full'
-          ? <FullChatSurface {...fullSurfaceRestProps} chatSurfaceMode="full" />
-          : <CompactChatApp {...surfaceProps} />}
+        <LifePage>
+          {props.chatSurfaceMode === 'full'
+            ? <FullChatSurface {...fullSurfaceRestProps} chatSurfaceMode="full" />
+            : <CompactChatApp {...surfaceProps} />}
+        </LifePage>
         {/* Here too, whichever surface is drawn: the ball the chat folds into is the host's. */}
         <NekoPowerAskWaitingReport messages={props.messages || defaultMessages}
           onChange={props.onNekoPowerAskWaitingChange} />
@@ -658,7 +660,9 @@ export function StoreChatWindowRoot({
   const onOpenPowerDetail = useChatStoreSelector(store, selectOnOpenPowerDetail);
   const visibilityChildren = useMemo(() => (
     <>
-      <StoreSurfaceDispatcher store={store} captionManagedByStore={captionManagedByStore} />
+      <LifePage>
+        <StoreSurfaceDispatcher store={store} captionManagedByStore={captionManagedByStore} />
+      </LifePage>
       <StoreMessageReportsHost store={store} />
       <BrowserPairing />
       <NekoTooltipLayer />
