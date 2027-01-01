@@ -223,6 +223,48 @@ it.each(['disable', 'leisure'] as const)('keeps a queued %s across a late origin
   }
 });
 
+it.each(['leisure', 'disable'] as const)('delivers a queued %s once while the chat is minimized', stop => {
+  push({ mode: 'leisure', working: false });
+  const { rerender } = render(<App chatSurfaceMode="compact" messages={[]} />);
+  click('toggle');
+  click('work');
+  click(stop);
+  const action = send.mock.calls[0][1];
+  if (action.op !== 'work') throw new Error('expected work');
+  rerender(<App chatSurfaceMode="minimized" messages={[]} />);
+  expect(button('toggle')).toBeNull();
+  const reply = { op: 'work', result: 'ok', revision: 'r2', work_request: action.work_request } as const;
+  push({ ...reply, work_request: 'other' });
+  expect(ops()).toEqual(['work']);
+  push(reply);
+  expect(ops()).toEqual(['work', stop]);
+  rerender(<App chatSurfaceMode="full" messages={[]} />);
+  push(reply);
+  expect(ops()).toEqual(['work', stop]);
+});
+
+it.each(['disconnect', 'timeout', 'role change'])('drops the queued stop on %s while minimized', reason => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    const { rerender } = render(<App chatSurfaceMode="compact" messages={[]} />);
+    click('toggle');
+    click('work');
+    click('disable');
+    rerender(<App chatSurfaceMode="minimized" messages={[]} />);
+    if (reason === 'timeout') act(() => { vi.advanceTimersByTime(15001); });
+    act(() => {
+      if (reason === 'disconnect') push(null);
+      if (reason === 'role change') push({ lanlan_name: 'B' });
+      push({ op: 'work', result: 'ok', revision: 'r2' });
+    });
+    rerender(<App chatSurfaceMode="full" messages={[]} />);
+    expect(ops()).toEqual(['work']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('waits for the retried work receipt instead of interrupting on the expired one', () => {
   vi.useFakeTimers();
   try {
@@ -545,6 +587,25 @@ it.each(['full', 'compact'] as const)('pages over read-only originals separately
   expect(ops()).toEqual(['archive', 'archive', 'show_archive', 'show_work']);
 });
 
+it('drops an unfinished archive read when the chat folds without blocking the next request', () => {
+  push(archived);
+  const { rerender } = render(<App chatSurfaceMode="compact" messages={[]} />);
+  click('toggle');
+  click('archive');
+  const first = archiveToken();
+  rerender(<App chatSurfaceMode="minimized" messages={[]} />);
+  push({ ...archived, op: 'archive', archive_request: first, archive: newer, result: 'ok' });
+  rerender(<App chatSurfaceMode="full" messages={[]} />);
+  click('toggle');
+  expect(button('show_archive')).toBeNull();
+  expect(button('archive')).toBeEnabled();
+  click('archive');
+  const second = archiveToken();
+  expect(second).not.toBe(first);
+  push({ ...archived, op: 'archive', archive_request: second, archive: older, result: 'ok' });
+  expect(button('show_archive')).toBeEnabled();
+});
+
 it('ignores dismissed, superseded and stale archive responses without opening history', () => {
   const openHistory = vi.fn();
   push(archived);
@@ -665,6 +726,34 @@ it.each(['compact', 'full'] as const)('acknowledges only the matching rendered %
   fireEvent.load(original);
   expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
   expect(ops()).toEqual(['show_work', 'opened']);
+});
+
+it('waits for the matching cover to be visible after changing layouts', () => {
+  push({});
+  const id = 'hobby:life:switch';
+  const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Switched', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  const { rerender } = render(<App chatSurfaceMode="compact" messages={[]} />);
+  click('toggle');
+  click('show_work');
+  push({ op: 'show_work', request_id: id, result: 'ok' });
+  rerender(<App chatSurfaceMode="compact" messages={[work]} />);
+  const first = screen.getByAltText('Switched');
+  const oldObserver = watched.get(first)!;
+  oldObserver(true);
+  rerender(<App chatSurfaceMode="minimized" messages={[work]} />);
+  expect(watched.has(first)).toBe(false);
+  rerender(<App chatSurfaceMode="full" messages={[work]} />);
+  const original = screen.getByAltText('Switched');
+  expect(watched.has(original)).toBe(true);
+  Object.defineProperties(original, { complete: { value: true }, naturalWidth: { value: 300 } });
+  fireEvent.load(original);
+  oldObserver(true);
+  expect(ops()).toEqual(['show_work']);
+  watched.get(original)!(true);
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+  expect(ops()).toEqual(['show_work', 'opened']);
+  expect(watched.has(original)).toBe(false);
 });
 
 it('observes the replacement original when compact history reopens without a message update', async () => {

@@ -1,30 +1,32 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { LifeAction, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
 import { i18n } from '../i18n';
 import type { ChatMessage } from '../message-schema';
 import { NekoIcon } from '../ui/NekoIcon';
+import { type ArchivePage, createStudioPage, send } from './studioPage';
 import './LifeSurface.css';
 
-type LifeHost = Window & {
-  __nekoLifeSurface?: LifeSnapshot | null;
-  appWebSocket?: { sendLifeAction?: (snapshot: LifeSnapshot, action: LifeAction) => boolean };
-};
 type Props = {
   messages: ChatMessage[];
   openHistory?: (opts: { persist: boolean }) => void;
   historyOpen?: boolean;
 };
-type ArchivePage = { revision: string; entry: NonNullable<LifeSnapshot['archive']> | null };
 let archiveSequence = 0;
-let workSequence = 0;
 const tr = (key: string, fallback: string, vars?: Record<string, string>) => i18n('lifeSurface.' + key, fallback, vars);
-const snapshot = () => (window as LifeHost).__nekoLifeSurface ?? null;
-const send = (view: LifeSnapshot, action: LifeAction) =>
-  (window as LifeHost).appWebSocket?.sendLifeAction?.(view, action) === true;
 
-function subscribe(refresh: () => void) {
-  window.addEventListener('neko:life-surface', refresh);
-  return () => window.removeEventListener('neko:life-surface', refresh);
+type Page = ReturnType<typeof createStudioPage>;
+const PageContext = createContext<Page | null>(null);
+
+function useStudioPage() {
+  const shared = useContext(PageContext);
+  const [page] = useState(() => shared ?? createStudioPage());
+  useLayoutEffect(() => shared ? undefined : page.connect(), [page, shared]);
+  return page;
+}
+
+export function LifePage({ children }: { children: React.ReactNode }) {
+  const page = useStudioPage();
+  return <PageContext.Provider value={page}>{children}</PageContext.Provider>;
 }
 
 // A frame is not a view. A hidden history, collapsed shell, background tab or
@@ -61,23 +63,19 @@ function whenVisible(element: Element | null, visible: () => void) {
 }
 
 export function LifeSurface(props: Props) {
-  const view = useSyncExternalStore(subscribe, snapshot);
+  const page = useStudioPage();
+  const { view, ...state } = useSyncExternalStore(page.subscribe, page.read);
   if (!view) return null;
-  return <Studio key={view.lanlan_name} view={view} {...props} />;
+  return <Studio key={view.lanlan_name} channel={page} view={view} {...state} {...props} />;
 }
 
-function Studio({ view, messages, openHistory, historyOpen = true }: Props & { view: LifeSnapshot }) {
+type StudioProps = Props & ReturnType<Page['read']> & { view: LifeSnapshot; channel: Page };
+
+function Studio({ channel, view, request, error, card, archive, messages, openHistory, historyOpen = true }: StudioProps) {
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [feedbackFor, setFeedbackFor] = useState<string | null>(null);
-  const [request, setRequest] = useState<{
-    action: LifeAction; from: LifeSnapshot; interrupt?: 'leisure' | 'disable';
-  } | null>(null);
-  const [archive, setArchive] = useState<ArchivePage | null>(null);
   const busy = request?.action.op;
-  const ambiguousWork = useRef(false);
-  const [error, setError] = useState<'stale' | 'unavailable' | null>(null);
-  const [card, setCard] = useState<{ id: string; revision: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const { revision } = view;
@@ -137,6 +135,13 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   }, [discover, view]);
 
   useEffect(() => {
+    if (card && channel.reveal(card)) {
+      openHistory?.({ persist: false });
+      setOpen(false);
+    }
+  }, [card, openHistory, channel]);
+
+  useEffect(() => {
     // Compact history replaces its DOM after closing, often without a new message.
     if (!historyOpen || !card || card.revision !== revision) return;
     // The existing adapter assigns system posts plugin-blocks-<request_id>-<time>-<seq>.
@@ -148,10 +153,9 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
     const content = row?.querySelector('.system-chip-content, .compact-export-history-content') ?? row;
     const media = item.blocks.some(block => block.type === 'image');
     return whenVisible((media ? content?.querySelector('img') : content) ?? null, () => {
-      send(view, { op: 'opened', request_id: card.id });
-      setCard(null);
+      channel.opened(card);
     });
-  }, [card, messages, view, revision, historyOpen]);
+  }, [card, messages, channel, revision, historyOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -172,79 +176,13 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
     };
   }, [open]);
 
-  useEffect(() => {
-    if (!busy) return;
-    const timer = window.setTimeout(() => {
-      if (busy === 'work') ambiguousWork.current = true;
-      setRequest(null);
-      setError('unavailable');
-    }, 15000);
-    return () => window.clearTimeout(timer);
-  }, [request?.action]);
-
-  useEffect(() => {
-    if (archive && (!open || !canBrowse || archive.revision !== revision)) setArchive(null);
-  }, [archive, open, canBrowse, revision]);
-
-  useEffect(() => {
-    if (!request && view.op === 'work') ambiguousWork.current = false;
-    if (!request) return;
-    if ('archive_request' in request.action) {
-      // A dismissed read must not move a new cursor or reopen chat history.
-      if (!open || !canBrowse || request.from.revision !== revision) {
-        setRequest(null);
-        return;
-      }
-      if (view.archive_request !== request.action.archive_request) return;
-    }
-    if (request.from === view) return;
-    if (entering && (request.from.creation_enabled !== view.creation_enabled
-      || request.from.creation_locked !== view.creation_locked)) {
-      setRequest(null);
-      return;
-    }
-    // Older hosts do not echo an id. A timeout or a confirmed mode change
-    // makes the next untagged receipt ambiguous for a queued interruption.
-    if (entering && view.op === 'leisure' && view.result === 'ok' && view.mode === 'leisure'
-      && view.revision !== request.from.revision) ambiguousWork.current = true;
-    if (view.op !== busy) return;
-    if (request.action.op === 'work' && view.work_request !== undefined
-      && view.work_request !== request.action.work_request) return;
-    setRequest(null);
-    if (entering && request.interrupt && !view.work_request && ambiguousWork.current) {
-      setError('stale');
-      return;
-    }
-    // Work mode can take effect even if opening the draft needs a retry.
-    // Interrupt once on the mode receipt, never on a stale or unrelated update.
-    if (entering && request.interrupt && view.mode === 'work' && view.revision !== request.from.revision
-      && (view.result === 'ok' || view.result === 'unavailable')) {
-      const op = request.interrupt;
-      if (send(view, { op })) setRequest({ action: { op }, from: view, interrupt: op });
-      else setError('unavailable');
-    } else if (view.result !== 'ok' && !unavailableWork) {
-      setError(view.result === 'stale' ? 'stale' : 'unavailable');
-    } else if (busy === 'archive') {
-      if (view.archive === undefined) setError('unavailable');
-      else setArchive({ revision, entry: view.archive });
-    } else if (view.request_id && busy?.startsWith('show_')) {
-      setCard({ id: view.request_id, revision: view.revision });
-      openHistory?.({ persist: false });
-      setOpen(false);
-    }
-  }, [busy, request, view, openHistory, open, canBrowse, revision, entering, unavailableWork]);
+  // Browsing ends when the panel closes. A pending work interruption
+  // belongs to the window and must survive the same layout change.
+  useLayoutEffect(() => open && canBrowse ? channel.dismissArchive : undefined, [channel, open, canBrowse]);
 
   function act(action: LifeAction) {
-    const interrupt = action.op === 'leisure' || action.op === 'disable' ? action.op : undefined;
-    if (blocked && !(canInterrupt && interrupt)) return;
-    if (request) {
-      setRequest({ ...request, interrupt });
-      return;
-    }
-    setError(null);
-    if (action.op === 'work') action = { op: 'work', work_request: 'work_' + ++workSequence };
-    if (!send(view, action)) setError('unavailable');
-    else setRequest({ action, from: view, interrupt: preparing ? interrupt : undefined });
+    if (blocked && !(canInterrupt && (action.op === 'leisure' || action.op === 'disable'))) return;
+    channel.act(view, action, preparing);
   }
   function readArchive(direction?: 'older' | 'newer' | 'show') {
     const archive_request = 'archive_' + ++archiveSequence;
@@ -277,11 +215,8 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
         data-compact-geometry-owner="surface" data-compact-geometry-item="lifePanel">
         <div className="life-row life-heading">
           <strong>{page?.entry ? tr('archiveNumber', 'Draft {{number}}', { number: String(page.entry.position) }) : shelf}</strong>
-          {page ? <button type="button" data-life-action="archive_back" onClick={() => {
-            setArchive(null);
-            setRequest(null);
-            setError(null);
-          }}>{tr('backToDesk', 'Back to studio')}</button>
+          {page ? <button type="button" data-life-action="archive_back" onClick={channel.dismissArchive}>
+            {tr('backToDesk', 'Back to studio')}</button>
             : entering || view.mode === 'work' ? button('leisure', tr('leisure', 'Back to leisure'))
             : button('work', tr('work', 'Work together'))}
           <button type="button" data-life-action="close" aria-label={tr('close', 'Close')}

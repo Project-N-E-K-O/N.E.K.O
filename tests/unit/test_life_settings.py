@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from unittest.mock import AsyncMock, Mock
+from types import SimpleNamespace
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -522,6 +523,37 @@ async def test_no_silent_retry_after_a_version_conflict_or_a_stale_page(desks):
     broadcast.assert_awaited_once_with(2, ["companionHobbies"])
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_window_replaced_while_waiting_for_preferences_cannot_toggle_creation(desks, monkeypatch, enabled):
+    a, b, path, broadcast = desks
+    path.write_text(json.dumps([dict(model_path=GLOBAL_CONVERSATION_KEY, companionHobbies=enabled)]))
+    before = path.read_bytes()
+    socket = a.manager.websocket = SimpleNamespace(_neko_action_scope="first", send_json=AsyncMock())
+    await life_surface.handle(a.manager, socket, {"op": "sync"})
+    view = socket.send_json.await_args.args[0]
+    assert view["creation_enabled"] is enabled
+
+    loop = asyncio.get_running_loop()
+    waiting = asyncio.Event()
+    store_lock = preferences.preferences_store_lock
+
+    def entering_store(*args, **kwargs):
+        loop.call_soon_threadsafe(waiting.set)
+        return store_lock(*args, **kwargs)
+
+    monkeypatch.setattr(preferences, "preferences_store_lock", entering_store)
+    with preferences._PREFERENCES_THREAD_LOCK:
+        click = asyncio.create_task(life_surface.handle(a.manager, socket, {
+            "op": "disable" if enabled else "enable", "revision": view["revision"],
+        }))
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        a.manager.websocket = SimpleNamespace(_neko_action_scope="replacement", send_json=AsyncMock())
+    await click
+    assert path.read_bytes() == before
+    assert life_settings.fields(b)["creation_enabled"] is enabled
+    broadcast.assert_not_awaited()
+
+
 async def test_simultaneous_clicks_share_one_commit_and_one_broadcast(desks, monkeypatch):
     a, b, _, broadcast = desks
     await life_settings.load(a)
@@ -529,7 +561,7 @@ async def test_simultaneous_clicks_share_one_commit_and_one_broadcast(desks, mon
     monkeypatch.setattr(preferences, "asave_global_conversation_settings_versioned", save)
     results = await asyncio.gather(*(life_settings.change(role, True, current=lambda: True) for role in (a, b)))
     assert sorted(results) == [False, True]
-    save.assert_awaited_once_with({"companionHobbies": True}, expected_revision=0)
+    save.assert_awaited_once_with({"companionHobbies": True}, expected_revision=0, still_current=ANY)
     broadcast.assert_awaited_once_with(1, ["companionHobbies"])
 
 
