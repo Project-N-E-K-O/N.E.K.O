@@ -252,7 +252,8 @@ def test_forked_process_drops_inherited_video_cache():
 
 
 @pytest.mark.asyncio
-async def test_cancel_during_write_defers_close_and_release(monkeypatch):
+@pytest.mark.parametrize("stop_plugin", [False, True], ids=["repeat-cancel", "plugin-shutdown"])
+async def test_cancel_during_write_defers_close_and_release(monkeypatch, stop_plugin):
     import asyncio
     import threading
     from unittest.mock import AsyncMock, Mock
@@ -278,18 +279,35 @@ async def test_cancel_during_write_defers_close_and_release(monkeypatch):
     socket.getsockopt = Mock(return_value=0)
     socket.poll.return_value = True
     socket.recv.return_value = b"secret:" + bytes(20) + (1).to_bytes(4) + b"\x00x"
-    task = asyncio.create_task(video_store.receive_videos(socket, SimpleNamespace(uplink_token="secret"), "demo"))
+    transport = SimpleNamespace(uplink_token="secret")
+    task = asyncio.create_task(video_store.receive_videos(socket, transport, "demo"))
+    shutdown = None
     try:
         await asyncio.wait_for(started.wait(), 3)
-        for _ in range(2):
-            task.cancel()
-            await asyncio.sleep(0)
-            pending.close.assert_not_called()
-            gate.release.assert_not_called()
+        if stop_plugin:
+            from plugin.core.communication import PluginCommunicationResourceManager
+
+            manager = PluginCommunicationResourceManager(plugin_id="demo", transport=transport, logger=Mock())
+            manager._video_consumer_task = task
+            shutdown = asyncio.create_task(manager.shutdown(timeout=0.02))
+            done, _ = await asyncio.wait({shutdown}, timeout=1)
+            assert shutdown in done, "plugin shutdown waited for the blocked write"
+            shutdown.result()
+            assert manager._video_consumer_task is None
+        else:
+            for _ in range(2):
+                task.cancel()
+                await asyncio.sleep(0)
+        assert not task.done()
+        pending.close.assert_not_called()
+        gate.release.assert_not_called()
     finally:
         resume.set()
+        if shutdown is not None:
+            await shutdown
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 3)
+    socket.send.assert_not_awaited()
     pending.close.assert_called_once()
     gate.release.assert_called_once_with("demo")
 

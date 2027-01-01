@@ -328,12 +328,9 @@ class PluginCommunicationResourceManager:
         if se is not None:
             se.set()
 
-        # Let both independent consumers drain briefly, then cancel together.
         graceful = min(0.5, float(timeout)) if timeout is not None else 0.5
-        # Each consumer is drained then cancelled individually, and a
-        # cross-loop one is awaited to completion: the cleanup below must not
-        # start while a consumer can still resolve a pending future or enqueue
-        # another message.
+        # Video cancellation may outlive shutdown while a file worker drains.
+        # Only the other consumers can still resolve RPCs or enqueue messages.
         consumer_tasks = [
             self._uplink_consumer_task,
             self._message_consumer_task,
@@ -348,7 +345,8 @@ class PluginCommunicationResourceManager:
             task_loop = consumer_task.get_loop()
             if task_loop is current_loop:
                 if consumer_task is self._video_consumer_task:
-                    await _cancel_and_wait(consumer_task)
+                    consumer_task.cancel()
+                    await asyncio.wait({consumer_task}, timeout=graceful)
                     continue
                 if consumer_task in self._polling_tasks:
                     # Parked in poll: wake it now rather than waiting up to
@@ -381,10 +379,11 @@ class PluginCommunicationResourceManager:
                     except Exception:
                         cancel_coro.close()
                         raise
-                    await asyncio.wait_for(
-                        asyncio.wrap_future(cancel_future),
-                        timeout=graceful,
-                    )
+                    wrapped = asyncio.wrap_future(cancel_future)
+                    if task is self._video_consumer_task:
+                        await asyncio.wait({wrapped}, timeout=graceful)
+                    else:
+                        await asyncio.wait_for(wrapped, timeout=graceful)
                 else:
                     task.cancel()
 

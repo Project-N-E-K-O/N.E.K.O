@@ -361,10 +361,14 @@ async def receive_videos(socket, transport, owner: str) -> None:
                 reply = bytes([VIDEO_TYPES.index(result)]) + token.encode()
                 pending = None
                 VIDEOS.release(owner)
+            except asyncio.CancelledError:
+                reply = None
+                raise
             except Exception:
                 discard_pending()
             finally:
-                await socket.send(reply)
+                if reply is not None:
+                    await socket.send(reply)
     finally:
         discard_pending()
         discard_unconfirmed()
