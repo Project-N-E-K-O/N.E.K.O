@@ -9,6 +9,7 @@
  * - Exposes a stable bridge for host code / IPC adapters
  */
 import { getChatHostContext, requireBinding, requireHostFields } from './context';
+import { bindSeatCaptions } from './seat-caption';
 import type { ChatSurfaceSnapshot } from '@neko/shared-contracts/chat-surface-protocol';
 import type { GameWindowDetail, ReactMessageHost, TurnStartDetail } from '../chat/adapter-contracts';
 import type { ChatHost, DetailEvent } from '../media/app-buttons-contracts';
@@ -142,6 +143,10 @@ export function initResizeDragAndApi(): void {
         return !!target.closest('[data-compact-drag-surface="true"]');
     }
 
+    // A tutorial can temporarily dock the Web full panel. A press on
+    // that panel owns neither its saved position nor its saved size.
+    let pendingDockDrag = false, pendingDockResize = false;
+
     function startDrag(clientX: number, clientY: number, options?: DragStart) {
         var shell = requireBinding(I, 'getShell')();
         if (!shell) return;
@@ -192,6 +197,7 @@ export function initResizeDragAndApi(): void {
             yarnSessionId: `react-yarn:${Date.now()}:${(I.yarnDragSequence = (I.yarnDragSequence || 0) + 1)}`
         };
 
+        pendingDockDrag = surfaceMode === 'full' && shell.dataset?.yui15Dock === 'fixed';
         shell.classList.add('is-dragging');
         document.body.classList.add('react-chat-window-dragging');
         if (compactSurface) {
@@ -310,6 +316,13 @@ export function initResizeDragAndApi(): void {
         }
 
         if (I.dragState.compactSurface && !I.dragState.moved) return;
+        if (pendingDockDrag) {
+            if (!I.dragState.moved) return;
+            const shell = requireBinding(I, 'getShell')();
+            if (shell?.dataset.yui15Dock !== 'fixed' || shell.dataset.chatSurfaceMode !== 'full') return;
+            shell.dataset.yui15Dock = 'moved';
+            pendingDockDrag = false;
+        }
 
         var left = clientX - I.dragState.pointerOffsetX;
         var top = clientY - I.dragState.pointerOffsetY;
@@ -365,7 +378,7 @@ export function initResizeDragAndApi(): void {
             // 否则 restorePosition 会把完整窗口放到悬浮球位置
             // 移动端坐标也不持久化，避免污染桌面端保存的位置
             // full 是可拖动的完整窗口：拖完记住位置，刷新/展开后回到这里（不再每次居中）。
-            if (!isMinimized && !isShellBall && !requireBinding(I, 'isMobileWidth')() && currentSurfaceMode === 'full') {
+            if (!pendingDockDrag && !isMinimized && !isShellBall && !requireBinding(I, 'isMobileWidth')() && currentSurfaceMode === 'full') {
                 requireBinding(I, 'rememberExpandedShellPosition')(rect.left, rect.top);
                 requireBinding(I, 'persistPosition')(rect.left, rect.top);
             }
@@ -584,6 +597,7 @@ export function initResizeDragAndApi(): void {
         if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'minimized') return;
 
         var rect = shell.getBoundingClientRect();
+        pendingDockResize = shell.dataset?.chatSurfaceMode === 'full' && !!shell.dataset.yui15Dock;
         I.resizeState = {
             dir: direction,
             startX: clientX,
@@ -611,6 +625,23 @@ export function initResizeDragAndApi(): void {
         var dx = clientX - I.resizeState.startX;
         var dy = clientY - I.resizeState.startY;
         var dir = I.resizeState.dir;
+        if (pendingDockResize) {
+            const horizontal = /[ew]/.test(dir), vertical = /[ns]/.test(dir);
+            if (!(horizontal && Math.abs(dx) > CLICK_THRESHOLD || vertical && Math.abs(dy) > CLICK_THRESHOLD)) return;
+            if (!shell.dataset.yui15Dock || shell.dataset.chatSurfaceMode !== 'full') return;
+            delete shell.dataset.yui15Dock;
+            pendingDockResize = false;
+            // Never save the tutorial's limit on an axis the user didn't resize.
+            const real = shell.getBoundingClientRect();
+            if (!horizontal) {
+                I.resizeState.origWidth = real.width;
+                I.resizeState.origLeft = Math.min(I.resizeState.origLeft, window.innerWidth - real.width);
+            }
+            if (!vertical) {
+                I.resizeState.origHeight = real.height;
+                I.resizeState.origTop = Math.min(I.resizeState.origTop, window.innerHeight - real.height);
+            }
+        }
 
         var newLeft = I.resizeState.origLeft;
         var newTop = I.resizeState.origTop;
@@ -682,7 +713,7 @@ export function initResizeDragAndApi(): void {
         if (!I.resizeState) return;
 
         var shell = requireBinding(I, 'getShell')();
-        if (shell) {
+        if (shell && !pendingDockResize) {
             var rect = shell.getBoundingClientRect();
             if (requireBinding(I, 'isMobileWidth')()) {
                 // 手机端：保存用户设置的高度，恢复底部锚定
@@ -742,6 +773,7 @@ export function initResizeDragAndApi(): void {
     }
 
     function bindBridgeEvents() {
+        bindSeatCaptions(I);
         window.addEventListener(I.EVENT_PREFIX + 'set-messages', function (event: DetailEvent<{ messages?: IncomingMessage[] }>) {
             requireBinding(I, 'setMessages')(event.detail && event.detail.messages);
         });
@@ -797,7 +829,7 @@ export function initResizeDragAndApi(): void {
 
         window.addEventListener('neko:tutorial-started', function (event: TutorialEvent) {
             var detail = event && event.detail ? event.detail : {};
-            if (detail.page !== 'home') return;
+            if (detail.page !== 'home' || detail.yui15 === true) return;
             requireBinding(I, 'setHomeTutorialInteractionLocked')(true, 'tutorial-started');
             requireBinding(I, 'setHomeTutorialInputLocked')(true, 'tutorial-started');
             requireBinding(I, 'setGalgameModeTemporarilyDisabled')(true);
@@ -805,7 +837,7 @@ export function initResizeDragAndApi(): void {
 
         window.addEventListener('neko:tutorial-completed', function (event: TutorialEvent) {
             var detail = event && event.detail ? event.detail : {};
-            if (detail.page !== 'home') return;
+            if (detail.page !== 'home' || detail.yui15 === true) return;
             requireBinding(I, 'setHomeTutorialInputLocked')(false, 'tutorial-completed');
             requireBinding(I, 'setHomeTutorialInteractionLocked')(false, 'tutorial-completed');
             requireBinding(I, 'setGalgameModeTemporarilyDisabled')(false);
@@ -813,7 +845,7 @@ export function initResizeDragAndApi(): void {
 
         window.addEventListener('neko:tutorial-skipped', function (event: TutorialEvent) {
             var detail = event && event.detail ? event.detail : {};
-            if (detail.page !== 'home') return;
+            if (detail.page !== 'home' || detail.yui15 === true) return;
             requireBinding(I, 'setHomeTutorialInputLocked')(false, 'tutorial-skipped');
             requireBinding(I, 'setHomeTutorialInteractionLocked')(false, 'tutorial-skipped');
             requireBinding(I, 'setGalgameModeTemporarilyDisabled')(false);
@@ -821,7 +853,7 @@ export function initResizeDragAndApi(): void {
 
         window.addEventListener('neko:tutorial-ended-without-completion', function (event: TutorialEvent) {
             var detail = event && event.detail ? event.detail : {};
-            if (detail.page !== 'home') return;
+            if (detail.page !== 'home' || detail.yui15 === true) return;
             requireBinding(I, 'setHomeTutorialInputLocked')(false, 'tutorial-ended-without-completion');
             requireBinding(I, 'setHomeTutorialInteractionLocked')(false, 'tutorial-ended-without-completion');
             requireBinding(I, 'setGalgameModeTemporarilyDisabled')(false);

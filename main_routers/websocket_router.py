@@ -2540,6 +2540,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # session): the focus glow/indicator is non-essential and must
                     # never block or break greeting_check, so swallow and move on.
                     pass
+                # The desktop already supplied the opener. Keep the session
+                # restore and focus sync above, without a second greeting.
+                if not is_switch and greeting_reason == "yui15-after-chat":
+                    continue
                 if new_session:
                     if await has_new_character_greeting_pending(_config_manager, lanlan_name):
                         logger.info(f"[{lanlan_name}] greeting_check: is_switch={is_switch} since_disconnect={since_disconnect:.1f}s reason={greeting_reason or '-'} → new character greeting")

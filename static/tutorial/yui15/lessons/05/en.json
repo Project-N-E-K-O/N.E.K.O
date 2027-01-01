@@ -1,0 +1,59 @@
+{
+  "title": "Dragon Auditions",
+  "intro": "In Chara Appearance, pick a look for Youyi’s fearsome dragon. Preview only. Your settings stay the same.",
+  "outro": "In Chara Appearance, open Models if you don’t see Motion Preview. Pick an expression and click Play on the smiley row to preview it for about five seconds.",
+  "steps": {
+    "star": [
+      "Click the four-pointed star by Youyi",
+      "Open the quick panel."
+    ],
+    "settings": [
+      "Click Settings at the bottom",
+      "Look under Character for her appearance."
+    ],
+    "character": [
+      "Open Character on the left",
+      "The card, appearance and voice have separate settings."
+    ],
+    "model": [
+      "Click Chara Appearance",
+      "Edit personality in Character card and voice in Voice Clone."
+    ],
+    "modelSettings": [
+      "Click the cat icon by the right panel",
+      "This opens Models. Look for Motion Preview."
+    ],
+    "chooseExpr": [
+      "Click the smiley row in Motion Preview",
+      "Try one of Youyi’s expressions."
+    ],
+    "pickExpression": [
+      "Pick an expression from the list",
+      "Try xxy for starry eyes if you see it, or pick another expression. No need to save."
+    ],
+    "play": [
+      "Click Play on the right",
+      "Watch her eyes."
+    ],
+    "revert": [
+      "Close Chara Appearance when you’re done",
+      "The expression resets after about five seconds."
+    ],
+    "back": [
+      "Back to the audition",
+      "Close Settings, or skip this step to keep the window open."
+    ],
+    "withoutPreview": [
+      "On with the audition",
+      "Watch the gem this time. You can close any settings or appearance windows without saving."
+    ],
+    "choice": [
+      "The dragon has her eye on your gem",
+      "Will you lend it to her?"
+    ]
+  },
+  "labels": {
+    "lend": "Okay. Just one little touch.",
+    "reject": "Sorry, dragon. You didn’t get the part."
+  }
+}

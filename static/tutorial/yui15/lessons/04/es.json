@@ -1,0 +1,65 @@
+{
+  "title": "¿Ya te escondiste?",
+  "intro": "Juega al escondite con Youyi. Prueba a fijarla, llámala cuando se convierta en gatita y busca el planeta del Universo Miau.",
+  "outro": "Si necesitas espacio, deja que descanse. Para que vuelva, pulsa la gatita o la bolita que se ilumina.",
+  "steps": {
+    "lock": [
+      "Pulsa el candado para fijar su posición",
+      "Los botones que hay a su lado se ocultarán."
+    ],
+    "fade": [
+      "Deja el cursor sobre ella un segundo",
+      "En PC, si activas la transparencia al pasar el cursor, podrás leer el letrero."
+    ],
+    "unlock": [
+      "Pulsa otra vez el candado para desbloquearla",
+      "Volverán a aparecer los botones."
+    ],
+    "rest": [
+      "Pulsa el gato dormido, «Tomar un descanso»",
+      "Al pulsar, se convertirá en gatita de verdad. Si prefieres que se quede aquí, salta este paso."
+    ],
+    "busy": [
+      "Dejemos la siesta para luego",
+      "Si la posición está bloqueada, hay una llamada o compartes pantalla, puedes probar en otro momento."
+    ],
+    "kitty": [
+      "¿Ves a Youyi? Pulsa la gatita para llamarla",
+      "Si elegiste la bolita que se ilumina, pulsa la bolita."
+    ],
+    "choice": [
+      "¿Qué tal se ha escondido?",
+      "Cuéntale qué pista la delató."
+    ],
+    "offer": [
+      "Pulsa el planeta para abrir Universo Miau",
+      "Solo vas a echar un vistazo. No hace falta iniciar sesión ni mandar invitaciones."
+    ],
+    "charging": [
+      "El planeta sigue cargándose",
+      "Cuando se ilumine, podrás abrir Universo Miau desde aquí."
+    ],
+    "login": [
+      "Espera en la puerta",
+      "Después de iniciar sesión podrás invitar a tus amistades. Por hoy basta con mirar."
+    ],
+    "community": [
+      "Aquí están tus amistades",
+      "Para ir de visita, debéis seguiros mutuamente y la otra persona tiene que aceptar."
+    ],
+    "offline": [
+      "La lista aún no se ha cargado",
+      "Vuelve a pulsar el planeta cuando recuperes la conexión."
+    ],
+    "closeSocial": [
+      "Pulsa el planeta de nuevo para cerrar",
+      "Aquí encontrarás a tus amistades la próxima vez."
+    ]
+  },
+  "labels": {
+    "home": "Casa de cartón",
+    "kitten": "Solo gatitos",
+    "meow": "Maullaste nada más meterte en la caja.",
+    "tail": "¡Se te ve la cola!"
+  }
+}

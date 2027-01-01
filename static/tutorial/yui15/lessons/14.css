@@ -1,0 +1,76 @@
+.yui15-d14-board {
+    position: absolute;
+    top: 10vh;
+    left: 4vw;
+    width: min(51vw, 68vh, 770px);
+    height: min(calc(38.25vw + 63px), calc(51vh + 63px), 640px);
+    border: 0;
+    box-shadow: 0 14px 40px #19385936;
+    border-radius: 14px;
+    pointer-events: auto;
+}
+.yui15-d14-sheet {
+    position: absolute;
+    top: 14vh;
+    left: 6vw;
+    width: min(39vw, 55vh, 550px);
+    margin: 0;
+    overflow: visible;
+    background: repeating-linear-gradient(to bottom, #fffdf3 0 27px, #dce5ec 27px 28px);
+    border: 1px solid #d2c6a9;
+    box-shadow: 0 3px #e0d6bb, 0 12px 26px #29405226;
+    transform: rotate(-4deg);
+    transition: transform .65s ease;
+    pointer-events: none;
+}
+.yui15-d14-sheet canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    transition: transform .93s cubic-bezier(.32,.04,.29,1.1);
+}
+.yui15-d14-turn canvas { transform: rotate(180deg); }
+.yui15-d14-room canvas { transform: translateX(-21%) scale(.58); }
+.yui15-d14-keepsake { transform: rotate(2.5deg) scale(.92); }
+.yui15-d14-keepsake::before, .yui15-d14-keepsake::after {
+    content: "";
+    position: absolute;
+    height: 9%;
+    width: 27%;
+    top: 0;
+    left: -5%;
+    transform: rotate(-38deg);
+    background: repeating-linear-gradient(90deg, #e8a991bf 0 7px, #ffc8acbf 7px 14px);
+}
+.yui15-d14-keepsake::after {
+    top: auto;
+    left: auto;
+    right: -6%;
+    bottom: 0;
+    transform: rotate(-35deg);
+}
+@media (prefers-reduced-motion: reduce) {
+    .yui15-d14-sheet, .yui15-d14-sheet canvas { transition: none; }
+}
+
+/* Move the actual paper and board together. No transform of the pen
+   coordinates or of the drawing itself when the toolbar changes sides. */
+#yui15-guide[data-frame="left"] { --y15-paper-center: 29.6vw; }
+#yui15-guide[data-frame="right"] { --y15-paper-center: 70.4vw; }
+#yui15-guide[data-frame] .yui15-d14-board {
+    --board-width: min(40vw, 64vh, 770px);
+    left: calc(var(--y15-paper-center) - var(--board-width) / 2);
+    top: 10vh;
+    width: var(--board-width);
+    height: calc(var(--board-width) * .75 + 63px);
+}
+#yui15-guide[data-frame] .yui15-d14-sheet {
+    left: var(--y15-paper-center);
+    top: 14vh;
+    width: min(33vw, 53vh, 550px);
+    translate: -50% 0;
+}
+@media (max-aspect-ratio: 3/2) {
+    #yui15-guide[data-frame="left"] { --y15-paper-center: 25vw; }
+    #yui15-guide[data-frame="right"] { --y15-paper-center: 75vw; }
+}

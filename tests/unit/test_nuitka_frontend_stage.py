@@ -113,3 +113,30 @@ def test_every_release_leg_compares_the_installed_frontend(workflow, roots):
         f"uv run --no-sync python scripts/check_nuitka_dist.py {root} --plugin-stage build/nuitka-plugins --frontend-source ."
         for root in roots
     ]
+
+
+@pytest.mark.parametrize(
+    "workflow,runtime",
+    [("build-desktop.yml", "$NEKO_NUITKA_RUNTIME_DIR"), ("build-desktop-linux.yml", "dist/Xiao8")],
+)
+def test_tutorial_audio_is_prepared_once_and_verified_in_the_frozen_runtime(workflow, runtime):
+    document = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+    steps = document["jobs"]["build-python"]["steps"]
+    build = next(step["run"] for step in steps if step.get("name") == "Build production frontend projects")
+    prepare = "uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py"
+    assert "./build_frontend.sh" in build
+    if workflow == "build-desktop.yml":
+        # Linux uses the wrapper. The Windows/macOS path bypasses it.
+        assert build.index("exit 0") < build.index(prepare) < build.index("export NEKO_TUTORIAL_AUDIO_READY=1")
+        assert build.index("export NEKO_TUTORIAL_AUDIO_READY=1") < build.index("npm run build")
+    else:
+        assert prepare not in build
+
+    compilers = [step["run"] for step in steps if step.get("name", "").startswith("Build with Nuitka")]
+    assert compilers
+    for command in compilers:
+        assert "--include-data-dir=static=static" in command
+        assert "--noinclude-data-files=assets/tutorial-audio/*" in command
+    verify = next(step["run"] for step in steps if step.get("name") == "Verify Nuitka dist invariants")
+    assert f'test ! -e "{runtime}/assets/tutorial-audio"' in verify
+    assert f'{prepare} --check --static-root "{runtime}/static"' in verify

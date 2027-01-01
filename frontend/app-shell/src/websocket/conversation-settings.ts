@@ -361,6 +361,9 @@ export function createConversationSettings(
             if (data.success === false) {
                 throw new Error('Core API capability response was unsuccessful');
             }
+            // Reuse this request for the first text reply, before the settings panel is opened.
+            // Keep the local speaker controls independent: calls can still have native audio.
+            S.coreApiDisableTts = typeof data.disableTts === 'boolean' ? data.disableTts : null;
             return publishCoreApiCapability(
                 typeof data.effectiveCoreApi === 'string'
                     ? data.effectiveCoreApi

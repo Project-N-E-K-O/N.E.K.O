@@ -1,0 +1,64 @@
+{
+  "title": "¿Cómo firmamos la foto?",
+  "intro": "Imagina que firmas el reverso de una foto. Prueba con Xiaoman o deja un hueco. No hace falta tener la foto.",
+  "outro": "Todos los personajes comparten Mi perfil. Para cambiar cómo te llaman, busca tu apodo en Ajustes → Personaje → Fichas de personaje.",
+  "steps": {
+    "choice": [
+      "¿Qué escribimos al lado?",
+      "Solo firmarás la tarjeta de ejemplo. Tu perfil no cambia."
+    ],
+    "visit": [
+      "¿Vemos dónde está tu apodo?",
+      "Se abrirá tu perfil real. Basta con mirar. Los cambios pueden guardarse al salir de un campo."
+    ],
+    "quick": [
+      "Abre los ajustes junto al personaje",
+      "Ajustes"
+    ],
+    "settings": [
+      "Ajustes",
+      "Personaje → Tarjeta de personaje"
+    ],
+    "character": [
+      "Personaje",
+      "Tarjeta de personaje"
+    ],
+    "card": [
+      "Tarjeta de personaje",
+      "Tu perfil también está aquí."
+    ],
+    "profile": [
+      "Despliega «Mi perfil»",
+      "No hace falta escribir nada."
+    ],
+    "nickname": [
+      "Busca «Apodo»",
+      "Solo fíjate en dónde está."
+    ],
+    "missing": [
+      "¿No ves el campo?",
+      "Puedes añadirlo después desde Mi perfil."
+    ],
+    "back": [
+      "Cierra las fichas de personaje",
+      "Vuelve con el botón de cerrar la ventana."
+    ],
+    "route": [
+      "Puede ser otro día",
+      "Mi perfil está en Ajustes → Personaje → Fichas de personaje."
+    ],
+    "closeSettings": [
+      "Cierra los ajustes",
+      "Puedes volver cuando quieras."
+    ]
+  },
+  "labels": {
+    "one": "Pon Xiaoman.",
+    "two": "Déjalo en blanco. Pensaré en algo bonito.",
+    "open": "Ver dónde está",
+    "later": "Otro día",
+    "card": "Firma de prueba",
+    "actor": "Lin Youyi",
+    "sample": "Xiaoman"
+  }
+}

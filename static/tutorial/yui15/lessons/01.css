@@ -1,0 +1,79 @@
+.yui15-d01-props,
+.yui15-d01-props * {
+    position: fixed;
+    pointer-events: none;
+    user-select: none;
+}
+.yui15-d01-props { z-index: 1; }
+.yui15-d01-ring {
+    box-sizing: border-box;
+    border-radius: 50%;
+    border: 2px dashed #fffefa;
+    box-shadow: 0 0 0 2px #f76e9fa8, inset 0 0 0 2px #f76e9fa8;
+    transform: translate(-50%, -50%);
+    animation: yui15-d01-pulse 1.6s ease-in-out infinite;
+}
+.yui15-d01-ring.is-near {
+    border-style: solid;
+    background: #ffdcea40;
+    animation: none;
+}
+/* Once the candy is in range the moving lips and the candy's edge
+   show contact. Fade the target out of the way of the bite. */
+.yui15-d01-ring.is-feeding {
+    opacity: .48;
+    --ring-pulse-opacity: .48;
+}
+.yui15-d01-ring.is-feeding.is-near {
+    opacity: .06;
+    background: transparent;
+}
+#yui15-guide:is([data-step="eat"], [data-step="lastBite"]) .yui15-d01-ring.is-feeding {
+    opacity: .10;
+    --ring-pulse-opacity: .10;
+}
+.yui15-d01-tool {
+    width: auto;
+    height: 52px;
+    transform: translate(-50%, -56%);
+    filter: drop-shadow(0 3px 4px #431e4150);
+    transition: height 120ms ease-out, transform 90ms ease-out;
+}
+.yui15-d01-spark {
+    width: 16px;
+    height: 16px;
+    background: #ff648c;
+    transform: rotate(-45deg);
+    animation: yui15-d01-float 680ms ease-out forwards;
+    filter: drop-shadow(0 0 3px #fff);
+}
+.yui15-d01-spark::before,
+.yui15-d01-spark::after {
+    content: "";
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background: inherit;
+}
+.yui15-d01-spark::before { top: -50%; }
+.yui15-d01-spark::after { left: 50%; }
+@keyframes yui15-d01-pulse {
+    50% { opacity: var(--ring-pulse-opacity, .64); transform: translate(-50%, -50%) scale(1.12); }
+}
+@keyframes yui15-d01-float {
+    from { transform: translate(-50%, -50%) rotate(-45deg) scale(.5); }
+    65% { opacity: 1; }
+    to { opacity: 0; transform: translate(16px, -68px) rotate(-45deg) scale(1.25); }
+}
+.yui15-d01-props.is-still .yui15-d01-ring { animation: none; }
+.yui15-d01-props.is-still .yui15-d01-tool { transition: none; }
+.yui15-d01-props.is-still .yui15-d01-spark { animation: yui15-d01-fade 500ms linear forwards; }
+@media (prefers-reduced-motion: reduce) {
+    .yui15-d01-ring { animation: none; }
+    .yui15-d01-tool { transition: none; }
+    .yui15-d01-spark { animation: yui15-d01-fade 500ms linear forwards; }
+}
+@keyframes yui15-d01-fade {
+    to { opacity: 0; }
+}

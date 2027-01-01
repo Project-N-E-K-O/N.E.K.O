@@ -28,6 +28,7 @@
 *.gif binary
 *.ico binary
 *.mp3 binary
+/assets/tutorial-audio/*.tar.gz binary
 *.mp4 binary
 *.wav binary
 *.ttf binary

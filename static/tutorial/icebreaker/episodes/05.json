@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "放下那颗宝……嗝！等一下，还差一个字！",
+        "pose": "surprise",
+        "replies": [
+          "（小声替她补上）石。",
+          "（趁她打嗝，抱着宝石就跑）"
+        ]
+      },
+      "B": {
+        "line": "看我喷火！……哇，这个泡泡比我脑袋还大！",
+        "pose": "bounce",
+        "replies": [
+          "（拔出剑，轻轻一戳）",
+          "嘘，泡泡里有条小龙在哭。"
+        ]
+      },
+      "AA": {
+        "line": "干脆你来给我配音吧。我一张嘴，你就吼！",
+        "pose": "lean",
+        "replies": [
+          "（一声怒吼，震得山洞直晃）",
+          "（捏着嗓子）喵。"
+        ]
+      },
+      "AB": {
+        "line": "你别跑！你一跑我就紧……嗝！能不能逃慢点？",
+        "pose": "ask",
+        "replies": [
+          "（踮起脚，一小步一小步地逃）",
+          "（折回来，腾出一只手给她拍背）"
+        ]
+      },
+      "BA": {
+        "line": "啊，我最后一条命！……我躺好了，快来探探鼻息。",
+        "pose": "aside",
+        "replies": [
+          "（凑近听）这条龙在憋笑。",
+          "（把泡泡棒放在她鼻子底下）"
+        ]
+      },
+      "BB": {
+        "line": "乖，不哭……勇者，帮帮忙，我只会吓唬小孩。",
+        "pose": "listen",
+        "replies": [
+          "（按齐步走的节奏哼摇篮曲）",
+          "（放下宝石，给小龙当夜灯）"
+        ]
+      },
+      "AAA": {
+        "line": "别吃我！宝石我不要了！……等等，我才是恶龙啊！",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "喵……噗！我怎么也跟着叫了？说好只张嘴的。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "你这么逃，我都笑得……咦？不打嗝了！站住！",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "嗯，好多了……那你另一只手里的宝石，也还我一下？",
+        "pose": "peek"
+      },
+      "BAA": {
+        "line": "我没笑！……糟了，装死还顶嘴。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "鼻子也能吹泡泡？先别拿走，我多攒几条命！",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "睡着啦。你听，它打呼噜都在喊一、二、一！",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "我那句「放下宝石」，还没它哭一声管用呢。",
+        "pose": "aside"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "放下那顆寶……嗝！等一下，還差一個字！",
+        "pose": "surprise",
+        "replies": [
+          "（小聲幫她接）石。",
+          "（趁她打嗝，抱著寶石就跑）"
+        ]
+      },
+      "B": {
+        "line": "看我噴火！……哇，這顆泡泡比我的頭還大耶！",
+        "pose": "bounce",
+        "replies": [
+          "（拔出劍，輕輕一戳）",
+          "噓，泡泡裡有隻小龍在哭。"
+        ]
+      },
+      "AA": {
+        "line": "乾脆你幫我配音好了。我一張嘴，你就吼喔！",
+        "pose": "lean",
+        "replies": [
+          "（一聲怒吼，整個山洞都在晃）",
+          "（捏著嗓子）喵。"
+        ]
+      },
+      "AB": {
+        "line": "你別跑！你一跑我就緊……嗝！可以逃慢一點嗎？",
+        "pose": "ask",
+        "replies": [
+          "（踮起腳尖，一小步一小步地逃）",
+          "（折回來，空出一隻手幫她拍背）"
+        ]
+      },
+      "BA": {
+        "line": "啊，我最後一條命！……我躺好了，快來看我還有沒有呼吸。",
+        "pose": "aside",
+        "replies": [
+          "（湊近聽）這隻龍在憋笑。",
+          "（把泡泡棒放到她鼻子底下）"
+        ]
+      },
+      "BB": {
+        "line": "乖，不哭喔……勇者，幫個忙啦，我只會嚇小孩耶。",
+        "pose": "listen",
+        "replies": [
+          "（用齊步走的節奏哼搖籃曲）",
+          "（放下寶石，給小龍當小夜燈）"
+        ]
+      },
+      "AAA": {
+        "line": "不要吃我！寶石都給你！……等等，我才是惡龍啊！",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "喵……噗！我怎麼也跟著叫？說好只要動嘴巴的。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "你這樣跑，害我笑到……咦？不打嗝了！給我站住！",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "嗯，好多了。那你另一隻手上的寶石……也可以還我了吧？",
+        "pose": "peek"
+      },
+      "BAA": {
+        "line": "我哪有笑！……慘了，裝死還回嘴。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "鼻子也能吹泡泡喔？先別拿走，我多存幾條命！",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "睡著了耶。你聽，連打呼都在喊一、二、一！",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "我喊了半天都沒用，牠一哭你就把寶石放下了耶。",
+        "pose": "aside"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "Put that gem… hic! Hang on, I’ve got one word left!",
+        "pose": "surprise",
+        "replies": [
+          "(I whisper her last word for her.) Down.",
+          "(While she’s hiccuping, I grab the gem and run.)"
+        ]
+      },
+      "B": {
+        "line": "Watch me breathe fire! …Whoa, that bubble’s bigger than my head!",
+        "pose": "bounce",
+        "replies": [
+          "(I draw my sword and give it a gentle poke.)",
+          "Shh, there’s a baby dragon crying in there."
+        ]
+      },
+      "AA": {
+        "line": "Hey, you could do my voice! When I open my mouth, you roar.",
+        "pose": "lean",
+        "replies": [
+          "(I let out a roar that shakes the cave.)",
+          "(In a tiny voice) Meow."
+        ]
+      },
+      "AB": {
+        "line": "Don’t run! When you run I get ner… hic! Could you escape a little slower?",
+        "pose": "ask",
+        "replies": [
+          "(I make my getaway in tiny tiptoe steps.)",
+          "(I come back and free up one hand to pat her on the back.)"
+        ]
+      },
+      "BA": {
+        "line": "Oh no, my last life! …Okay, I’m lying down. Quick, check if I’m breathing.",
+        "pose": "aside",
+        "replies": [
+          "(I lean in and listen.) This dragon’s trying not to laugh.",
+          "(I hold the bubble wand under her nose.)"
+        ]
+      },
+      "BB": {
+        "line": "There, there… A little help here? All I know how to do is scare kids.",
+        "pose": "listen",
+        "replies": [
+          "(I hum a lullaby to a marching beat.)",
+          "(I set the gem down for the baby to use as a night-light.)"
+        ]
+      },
+      "AAA": {
+        "line": "Don’t eat me! You can keep the gem! …Hang on, I’m the dragon!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Meow… Ha! Why did I meow too? I was just supposed to move my mouth!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Stop, you’re making me laugh… Hey, my hiccups are gone! Now get back here!",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "That’s better… Now, could I have the gem back, too? The one in your other hand?",
+        "pose": "peek"
+      },
+      "BAA": {
+        "line": "I’m not laughing! …Oops. I’m playing dead and I just talked back.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "I can blow bubbles with my nose? Leave it there! I wanna stock up on extra lives.",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "It’s asleep! Listen, even the snores go left, right, left!",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "All that “Put that gem down!” and the baby does it with one little cry.",
+        "pose": "aside"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "その宝石を置いてい……ひっく！待って、あと一文字なのに！",
+        "pose": "surprise",
+        "replies": [
+          "（小声で続きを言う）け！",
+          "（しゃっくりの隙に、宝石を抱えて逃げる）"
+        ]
+      },
+      "B": {
+        "line": "炎をくらえ！……わっ、このシャボン玉、私の頭より大きいよ！",
+        "pose": "bounce",
+        "replies": [
+          "（剣を抜いて、そっとつつく）",
+          "しーっ。中でちっちゃなドラゴンが泣いてる。"
+        ]
+      },
+      "AA": {
+        "line": "もう声もお願いしちゃおっか。私が口を開けたら、ガオーってやって！",
+        "pose": "lean",
+        "replies": [
+          "（洞窟が揺れるほどの声でほえる）",
+          "（裏声で）にゃん。"
+        ]
+      },
+      "AB": {
+        "line": "逃げないで！逃げられると緊張し……ひっく！もっとゆっくり逃げてくれる？",
+        "pose": "ask",
+        "replies": [
+          "（つま先立ちで、ちょこちょこ逃げる）",
+          "（引き返して、片手を空けて背中をさする）"
+        ]
+      },
+      "BA": {
+        "line": "ああっ、最後のライフが！……はい、倒れたよ。鼻のとこで息、確かめてみて。",
+        "pose": "aside",
+        "replies": [
+          "（耳を寄せる）このドラゴン、笑いこらえてる。",
+          "（鼻の下にシャボン玉の吹き棒を当てる）"
+        ]
+      },
+      "BB": {
+        "line": "よしよし、泣かないで……勇者、助けて。私、子供を怖がらせるのは得意なんだけど。",
+        "pose": "listen",
+        "replies": [
+          "（行進のリズムで子守歌を口ずさむ）",
+          "（宝石を置いて、枕元の明かりにする）"
+        ]
+      },
+      "AAA": {
+        "line": "食べないで！宝石あげるから！……待って、悪いドラゴンは私だよ！",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "にゃん……ぷっ！私まで鳴いちゃった。口パクだけでよかったのに。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "そんな逃げ方されたら笑っちゃ……あれ？しゃっくり止まった！待てーっ！",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "うん、だいぶ楽になった……ついでに、反対の手に持ってる宝石も返してくれる？",
+        "pose": "peek"
+      },
+      "BAA": {
+        "line": "笑ってないもん！……しまった。死んだふりしてるのに言い返しちゃった。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "鼻でも吹けるの？ちょっとそのまま！今のうちにライフ、増やしとく！",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "寝たよ。聞いて、いびきまで、いっち、に、いっち、にって！",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "私が宝石を置いてけって言うより、この子がひと泣きしたほうが効くんだね。",
+        "pose": "aside"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "그 보석 내려놔… 딸꾹! 아, 한 글자만 더 하면 됐는데!",
+        "pose": "surprise",
+        "replies": [
+          "(살짝 거들어 준다) 라.",
+          "(딸꾹질하는 틈에 보석을 안고 뛴다)"
+        ]
+      },
+      "B": {
+        "line": "불을 뿜어 주마! …우와, 비눗방울이 내 머리보다 커!",
+        "pose": "bounce",
+        "replies": [
+          "(칼을 뽑아 살짝 콕 찌른다)",
+          "쉿, 방울 안에서 아기 용이 울어."
+        ]
+      },
+      "AA": {
+        "line": "아예 네가 내 목소리 해 줘. 내가 입 벌리면 넌 포효해!",
+        "pose": "lean",
+        "replies": [
+          "(동굴이 흔들리도록 우렁차게 포효한다)",
+          "(목소리를 가늘게 내며) 야옹."
+        ]
+      },
+      "AB": {
+        "line": "거기 서! 네가 뛰면 나 긴장돼서… 딸꾹! 좀 천천히 도망가면 안 돼?",
+        "pose": "ask",
+        "replies": [
+          "(까치발로 한 발씩 살금살금 도망간다)",
+          "(되돌아와 한 손으로 등을 토닥여 준다)"
+        ]
+      },
+      "BA": {
+        "line": "앗, 내 마지막 목숨! …나 누웠어. 숨 쉬나 확인해 봐.",
+        "pose": "aside",
+        "replies": [
+          "(가까이서 들어 본다) 이 용, 웃음 참는데?",
+          "(코밑에 비눗방울 막대를 댄다)"
+        ]
+      },
+      "BB": {
+        "line": "울지 마, 착하지… 용사야, 도와줘. 난 애들 겁줄 줄만 알아.",
+        "pose": "listen",
+        "replies": [
+          "(행진 박자에 맞춰 자장가를 흥얼거린다)",
+          "(보석을 내려놔 아기 용의 수면등으로 쓴다)"
+        ]
+      },
+      "AAA": {
+        "line": "잡아먹지 마! 보석 다 가져! …잠깐, 나쁜 용은 난데!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "야옹… 푸핫! 나도 따라 해 버렸어. 입만 벌리기로 했는데.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "그렇게 도망가면 웃겨서… 어? 딸꾹질 멎었다! 거기 서!",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "응, 좀 낫다… 그럼 다른 손에 든 내 보석도 좀 돌려줄래?",
+        "pose": "peek"
+      },
+      "BAA": {
+        "line": "안 웃었거든! …아차, 죽은 척하다가 말대꾸해 버렸다.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "코로도 비눗방울이 나와? 그대로 있어 봐. 목숨 좀 모으게!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "잠들었다! 들어 봐, 코 고는 소리도 하나, 둘, 하나!",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "내가 아무리 외쳐도 안 내려놓더니, 쟤가 한 번 우니까 되네.",
+        "pose": "aside"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "Положи камень на… ик! Ну вот, одно слово осталось!",
+        "pose": "surprise",
+        "replies": [
+          "(Тихонько подсказываю.) Место.",
+          "(Пока она икает, хватаю камень и убегаю.)"
+        ]
+      },
+      "B": {
+        "line": "Сейчас как дыхну огнём! …Ух ты, этот пузырь больше моей головы!",
+        "pose": "bounce",
+        "replies": [
+          "(Достаю меч и чуть-чуть касаюсь пузыря остриём.)",
+          "Тс-с, в пузыре плачет маленький дракончик."
+        ]
+      },
+      "AA": {
+        "line": "А озвучь-ка меня! Я открываю рот, а ты рычи!",
+        "pose": "lean",
+        "replies": [
+          "(Рычу так, что пещера ходит ходуном.)",
+          "(Тоненьким голоском.) Мяу."
+        ]
+      },
+      "AB": {
+        "line": "Стой! Когда ты бежишь, я волнуюсь и… ик! Можно убегать помедленнее?",
+        "pose": "ask",
+        "replies": [
+          "(Убегаю на цыпочках, крошечными шажками.)",
+          "(Возвращаюсь и свободной рукой хлопаю её по спине.)"
+        ]
+      },
+      "BA": {
+        "line": "Ой, последняя жизнь лопнула! Всё, я лежу. Проверь, дышу ли я.",
+        "pose": "aside",
+        "replies": [
+          "(Прислушиваюсь.) Дракон еле сдерживает смех.",
+          "(Подношу палочку для пузырей к её носу.)"
+        ]
+      },
+      "BB": {
+        "line": "Ну-ну, не плачь… Выручай! Я же малышей только пугать умею.",
+        "pose": "listen",
+        "replies": [
+          "(Напеваю колыбельную в ритме марша.)",
+          "(Кладу камень рядом с малышом вместо ночника.)"
+        ]
+      },
+      "AAA": {
+        "line": "Не ешь меня! Забирай камень! …Погоди, злой дракон тут я!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Мяу… Ой! А я-то зачем мяукнула? Мне же только рот открывать.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Ну ты и убегаешь! Я сейчас от смеха… Ой, икота прошла! Стоять!",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "Уф, полегчало… А теперь вернёшь мне камень из другой руки?",
+        "pose": "peek"
+      },
+      "BAA": {
+        "line": "Я не смеюсь! …Ой. Притворилась мёртвой, а сама спорю.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Так я и носом могу пузыри пускать? Не убирай пока, накоплю ещё жизней!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Уснул! Слышишь? Он даже храпит под счёт «раз, два, раз»!",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "Я тут кричу «Положи камень!», а ему хватило разок всхлипнуть.",
+        "pose": "aside"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "¡Suelta esa… hip! ¡Espera, me faltó la última palabra!",
+        "pose": "surprise",
+        "replies": [
+          "(Se la soplo bajito.) Gema.",
+          "(Aprovecho el hipo y salgo corriendo con la gema.)"
+        ]
+      },
+      "B": {
+        "line": "¡Mira cómo escupo fuego!… ¡Hala, esa pompa es más grande que mi cabeza!",
+        "pose": "bounce",
+        "replies": [
+          "(Desenvaino la espada y le doy un toquecito.)",
+          "Chis… Hay un dragoncito llorando dentro de la pompa."
+        ]
+      },
+      "AA": {
+        "line": "Mejor ponme tú la voz. En cuanto abra la boca, ¡ruge!",
+        "pose": "lean",
+        "replies": [
+          "(Suelto un rugido que hace temblar la cueva.)",
+          "(Con vocecita aguda) Miau."
+        ]
+      },
+      "AB": {
+        "line": "¡No corras! Cuando corres me pongo ner… ¡Hip! ¿No puedes huir más despacio?",
+        "pose": "ask",
+        "replies": [
+          "(Me escapo de puntillas, pasito a pasito.)",
+          "(Vuelvo y, con la mano libre, le doy palmaditas en la espalda.)"
+        ]
+      },
+      "BA": {
+        "line": "¡Ay, mi última vida!… Ya estoy en el suelo. Acércate a ver si respiro.",
+        "pose": "aside",
+        "replies": [
+          "(Me acerco a escuchar.) Este dragón se aguanta la risa.",
+          "(Le pongo la varita de las pompas bajo la nariz.)"
+        ]
+      },
+      "BB": {
+        "line": "Ya, ya, no llores… ¡Ayúdame! Con los peques solo sé dar sustos.",
+        "pose": "listen",
+        "replies": [
+          "(Tarareo una canción de cuna a ritmo de marcha.)",
+          "(Dejo la gema para que el dragoncito tenga una lucecita.)"
+        ]
+      },
+      "AAA": {
+        "line": "¡No me comas! ¡Quédate con la gema!… Un momento, ¡si el dragón soy yo!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Miau… ¡Ja! ¿Por qué maullé yo también? Si solo tenía que mover la boca.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Así como huyes, me da tanta risa que… ¿Eh? ¡Se me quitó el hipo! ¡Alto ahí!",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "Ya estoy mucho mejor… ¿Y me devuelves la gema que llevas en la otra mano?",
+        "pose": "peek"
+      },
+      "BAA": {
+        "line": "¡No me estoy riendo!… Uy, se supone que estoy muerta y aquí ando protestando.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "¿Puedo hacer pompas con la nariz? ¡No la quites, que voy a juntar más vidas!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "¡Ya se durmió! Escucha, hasta ronca al ritmo de «¡un, dos, un!».",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "Tanto gritar «¡Suelta la gema!» y le bastó un sollozo para que la soltaras.",
+        "pose": "aside"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Largue essa… hic! Peraí, faltou uma palavra!",
+        "pose": "surprise",
+        "replies": [
+          "(Sussurro a palavra que faltou.) Joia.",
+          "(Aproveito o soluço e saio correndo com a joia.)"
+        ]
+      },
+      "B": {
+        "line": "Olha o meu fogo!… Uau, essa bolha é maior que a minha cabeça!",
+        "pose": "bounce",
+        "replies": [
+          "(Saco a espada e dou uma espetadinha.)",
+          "Psiu, tem um dragãozinho chorando dentro da bolha."
+        ]
+      },
+      "AA": {
+        "line": "Faz a minha dublagem? Quando eu abrir a boca, você solta um rugido!",
+        "pose": "lean",
+        "replies": [
+          "(Dou um rugido que faz a caverna tremer.)",
+          "(Faço voz fina.) Miau."
+        ]
+      },
+      "AB": {
+        "line": "Não corre! Quando você corre eu fico ner… hic! Dá pra fugir mais devagar?",
+        "pose": "ask",
+        "replies": [
+          "(Fujo a passinhos, na ponta dos pés.)",
+          "(Volto e bato de leve nas suas costas com a mão livre.)"
+        ]
+      },
+      "BA": {
+        "line": "Ah, minha última vida! Já tô no chão. Vem ver se eu ainda tô respirando.",
+        "pose": "aside",
+        "replies": [
+          "(Chego perto pra ouvir.) Esse dragão tá segurando o riso.",
+          "(Ponho a varinha de bolhas debaixo do seu nariz.)"
+        ]
+      },
+      "BB": {
+        "line": "Calma, não chora… Me dá uma mão? Com criança eu só sei dar susto.",
+        "pose": "listen",
+        "replies": [
+          "(Cantarolo uma canção de ninar em ritmo de marcha.)",
+          "(Deixo a joia ao lado dele pra servir de luzinha.)"
+        ]
+      },
+      "AAA": {
+        "line": "Não me come! Pode ficar com a joia!… Peraí, o dragão malvado sou eu!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Miau… Ih, por que eu miei também? Era só abrir a boca!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Fugindo desse jeito você me faz rir tanto que… Ué, passou o soluço! Para aí!",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "Ah, bem melhor… Agora me devolve a joia que tá na outra mão?",
+        "pose": "peek"
+      },
+      "BAA": {
+        "line": "Eu não tô rindo!… Ih, tô aqui me fazendo de morta e ainda respondo.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Dá pra fazer bolha com o nariz? Não tira ainda, quero ganhar mais umas vidas!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Dormiu! Escuta só, até o ronco dele faz um, dois, um, dois!",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "Eu gritei pra você largar a joia e nada. Ele deu um chorinho e pronto!",
+        "pose": "aside"
+      }
+    }
+  }
+}

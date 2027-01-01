@@ -9,8 +9,10 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
+import zlib
 from collections import deque
 from collections.abc import Callable, Sequence
 from fnmatch import fnmatchcase
@@ -26,6 +28,7 @@ from launcher_core.frontend_bundles import (
     format_bundle_issues,
     validate_frontend_bundles,
 )
+from scripts import tutorial_audio
 from scripts.maintain_local import BUILD_OUTPUTS
 from utils.frontend_outputs import FRONTEND_BUNDLE_SPECS, FRONTEND_WORKSPACE_INPUTS, FRONTEND_WORKSPACES
 
@@ -73,13 +76,17 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
             return True
         if any(fnmatchcase(path, pattern) for pattern in _FRONTEND_INPUT_GLOBS):
             return True
-        if path in {"scripts/unpack_builtin_pngtuber.py", "scripts/unpack_builtin_live2d.py"}:
+        if path in {
+            "scripts/unpack_builtin_pngtuber.py",
+            "scripts/unpack_builtin_live2d.py",
+            "scripts/tutorial_audio.py",
+            "assets/tutorial-audio/manifest.json",
+        }:
             return True
         if path in {"build_frontend.bat", "build_frontend.sh"}:
             return True
         if path.startswith("assets/") and path.endswith(".tar.gz"):
-            # Built-in Live2D models: the build scripts unpack assets/<model>.tar.gz
-            # into static/<model>/, so a new archive needs a build to show up.
+            # The build scripts unpack Live2D models and tutorial voices into static/.
             return True
     return False
 
@@ -87,6 +94,19 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
 def frontend_outputs_missing(repo: Path) -> bool:
     """True when any required frontend dist artifact is missing or empty."""
     return bundle_outputs_missing(repo)
+
+
+def check_tutorial_audio(report: BundleValidationReport) -> BundleValidationReport:
+    """A manual pull can update voice packs without appearing in the launcher's diff."""
+    packs = report.root / "assets/tutorial-audio"
+    if report.skipped or not (packs.exists() or (report.root / "scripts/tutorial_audio.py").is_file()):
+        return report
+    try:
+        tutorial_audio.prepare(report.root / "static", packs, check=True)
+    except (OSError, ValueError, EOFError, tarfile.TarError, zlib.error) as exc:
+        issue = BundleIssue(bundle="tutorial-audio", code="stale_bundle", summary=str(exc))
+        return dataclasses.replace(report, issues=(*report.issues, issue))
+    return report
 
 
 def synthetic_missing_outputs_report(repo: Path) -> BundleValidationReport:
@@ -229,6 +249,7 @@ def build_frontend(
     )
     for warning in freshness_warnings:
         bus.write(f"提示：{warning}")
+    validation = check_tutorial_audio(validation)
     combined_issues = (*validation.issues, *unrefreshed_issues)
     if combined_issues:
         combined_report = BundleValidationReport(

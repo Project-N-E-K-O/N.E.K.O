@@ -2316,6 +2316,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     let clickStartTime = 0;
     let clickStartX = 0;
     let clickStartY = 0;
+    let presencePress = null;
     let dragHintStartPointer = null;
     let dragHintLastPointer = null;
     let dragHintApproachShown = false;
@@ -2487,8 +2488,12 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         this._lastTouchPointer = { x: clickStartX, y: clickStartY, time: clickStartTime, seq: this._touchSetPointerSeq };
         this._lastTouchHitAreas = [];
         this._lastTouchHitSeq = this._touchSetPointerSeq;
+        // Keep the drag anchor in physical coordinates. Only hit tests use
+        // the inverse of the camera visible when the press began.
+        presencePress = globalThis.NekoLive2DPresenceMotion?.press?.(model, downEvent, clickStartX, clickStartY);
+        const hit = presencePress || globalPos;
         this._lastPointerDownCustomTouchAreaId = typeof this._getCustomTouchAreaIdAtPoint === 'function'
-            ? this._getCustomTouchAreaIdAtPoint(clickStartX, clickStartY)
+            ? this._getCustomTouchAreaIdAtPoint(hit.x, hit.y)
             : null;
 
         document.getElementById('live2d-canvas').style.cursor = 'grabbing';
@@ -2609,11 +2614,11 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                 if (clickCombo && !window.NekoAvatarClickShake.stillAllowsTouchSet(clickCombo)) return;
                 const customAreaId = this._lastPointerDownCustomTouchAreaId ||
                     (typeof this._getCustomTouchAreaIdAtPoint === 'function'
-                        ? this._getCustomTouchAreaIdAtPoint(clickStartX, clickStartY)
+                        ? this._getCustomTouchAreaIdAtPoint(presencePress?.x ?? clickStartX, presencePress?.y ?? clickStartY)
                         : null);
                 const hitAreas = this._lastTouchHitSeq === (this._lastTouchPointer && this._lastTouchPointer.seq)
                     && Array.isArray(this._lastTouchHitAreas)
-                    ? this._lastTouchHitAreas
+                    ? (presencePress?.hitAreas || this._lastTouchHitAreas)
                     : [];
                 const UseBlock = typeof window.live2dManager._getPreferredTouchSetHitArea === 'function'
                     ? window.live2dManager._getPreferredTouchSetHitArea(hitAreas, customAreaId)
@@ -2816,12 +2821,16 @@ Live2DManager.prototype.setupWheelZoom = function (model) {
             const scaleY = canvasRect && canvasRect.height > 0 && rendererHeight > 0
                 ? rendererHeight / canvasRect.height
                 : 1;
-            const x = canvasRect
+            const screenX = canvasRect
                 ? (event.clientX - canvasRect.left) * scaleX
                 : event.clientX;
-            const y = canvasRect
+            const screenY = canvasRect
                 ? (event.clientY - canvasRect.top) * scaleY
                 : event.clientY;
+            // A temporary close-up may have ended in capture. Hit-test the
+            // visible pixel against the original model, including the ellipse.
+            const { x, y } = globalThis.NekoLive2DPresenceMotion?.inputPoint?.(activeModel, event, screenX, screenY)
+                || { x: screenX, y: screenY };
             if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
 
             const bounds = activeModel.getBounds();

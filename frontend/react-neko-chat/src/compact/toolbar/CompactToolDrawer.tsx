@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import type { Practice } from '../../practice';
 import type { AvatarToolManagerAnchorRect } from '../../avatar-tools/manager/AvatarToolItemManager';
 import type { useAvatarToolRuntime } from '../../avatar-tools/runtime';
 import CompactToolHangers, { type CompactToolbarEntry } from './CompactToolHangers';
@@ -46,6 +47,7 @@ const COMPACT_PROP_ICONS: Partial<Record<string, NekoIconName>> = {
 };
 
 type CompactToolDrawerProps = {
+  practice?: Practice | null;
   host: Pick<ChatWindowProps,
     | 'importImageButtonLabel' | 'screenshotButtonLabel'
     | 'importImageButtonAriaLabel' | 'screenshotButtonAriaLabel' | 'jukeboxButtonAriaLabel'
@@ -70,6 +72,7 @@ type CompactToolDrawerProps = {
 };
 
 export function CompactToolDrawer({
+  practice,
   host,
   composerDisabled,
   translateEnabled,
@@ -443,6 +446,14 @@ export function CompactToolDrawer({
     }),
   ];
   const compactToolbarEntries = new Map(compactToolbarEntryList.map(entry => [entry.id, entry]));
+  if (practice) {
+    for (const entry of compactToolbarEntries.values()) {
+      entry.disabled = !practice.handles.includes(entry.id);
+      entry.pressed = practice.tool === entry.id;
+      entry.onActivate = () => practice.activate(entry.id);
+      entry.onContextMenu = undefined;
+    }
+  }
   const handleCompactToolbarChange = (nextIds: CompactToolbarItemId[]) => {
     // 拿掉的是开着的开关：顺手关上，不然没有地方能关它
     compactToolbarIds.forEach((id) => {
@@ -696,7 +707,7 @@ export function CompactToolDrawer({
       entries={compactToolbarEntries}
       ids={compactToolbarIds}
       candidates={compactToolbarCandidateIds}
-      heldId={activeAvatarToolId}
+      heldId={practice ? practice.tool : activeAvatarToolId}
       editing={compactToolbarEditingShown}
       editable={compactToolbarEditable}
       focusFirstOnOpen={focusFirstCompactToolOnOpen}

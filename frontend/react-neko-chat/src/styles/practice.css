@@ -1,0 +1,61 @@
+/* Desktop places the bar inside a separate window. Its visible area above
+   the bar can be much shorter than the monitor's work area. Keep the title
+   and actions in reach and let the preview body scroll as on the web. */
+body.electron-chat-window.subtitle-web-host .app-shell[data-yui15-step][data-chat-surface-mode="compact"]
+  .compact-export-history-anchor .compact-export-preview-region {
+  max-height: min(
+    var(--compact-export-preview-region-height),
+    max(0px, calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 612px)) - var(--compact-stack-offset) - 12px))
+  );
+}
+
+.app-shell[data-yui15-step] .compact-chat-minimize-ball:disabled {
+  pointer-events: none;
+}
+
+/* Keep the held-candy hint beside the player's practice greeting. The
+   warning and the tool tray use their regular positions and hit regions. */
+#react-chat-window-root[data-yui15-practice]:has([data-compact-tool-id="lollipop"]):has(.compact-export-history-message.is-user)
+  .compact-tool-float[data-side="above"] > .compact-tool-hint:not(.nk-toast--warn) {
+  --practice-bar: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
+  --practice-reply: min(var(--practice-greeting, 134px), calc(var(--practice-bar) - 144px));
+  position: relative;
+  right: var(--practice-reply);
+  width: max-content;
+  max-width: min(272px, calc(var(--practice-bar) - var(--practice-reply) - 8px));
+}
+
+#react-chat-window-root[data-yui15-practice] .compact-tool-hint:not(:lang(zh)) {
+  --practice-greeting: 180px;
+}
+
+/* Mark the current stock control without adding a hit target, motion,
+   or an overlay that can intercept the user's click. */
+#react-chat-window-overlay[data-yui15-action] {
+  --yui15-glow: 0 0 0 2px rgb(214 243 255 / 90%), 0 0 13px 3px rgb(104 194 255 / 52%),
+    inset 0 0 12px rgb(131 214 255 / 20%);
+}
+
+#react-chat-window-overlay[data-yui15-action="send"] .send-button-circle[type="submit"],
+#react-chat-window-overlay[data-yui15-action="tools"] :is(.compact-input-tool-toggle, .composer-tool-btn--props),
+#react-chat-window-overlay[data-yui15-action="lollipop"] [data-avatar-tool-id="lollipop"],
+#react-chat-window-overlay[data-yui15-action="paw"] [data-avatar-tool-id="fist"],
+#react-chat-window-overlay[data-yui15-action="drop"] [data-avatar-tool-id][aria-pressed="true"],
+#react-chat-window-overlay[data-yui15-action="inspiration"] :is(.composer-galgame-btn, [data-compact-tool-id="galgame"]),
+#react-chat-window-overlay:is([data-yui15-action="history"], [data-yui15-action="fold"]) .compact-history-visibility-handle,
+#react-chat-window-overlay:is([data-yui15-action="tools"], [data-yui15-action="paw"], [data-yui15-action="lollipop"],
+  [data-yui15-action="drop"], [data-yui15-action="inspiration"]) .composer-overflow-btn[aria-expanded="false"],
+#react-chat-window-overlay[data-yui15-action="export"]:not(:has(.compact-export-history-controls, .compact-export-preview-region))
+  :is(#exportConversationButton, [data-compact-tool-id="export"]),
+#react-chat-window-overlay[data-yui15-action="export"] .compact-export-history-controls:has(.compact-export-history-export:disabled)
+  .compact-export-history-control:first-of-type,
+#react-chat-window-overlay[data-yui15-action="export"] .compact-export-history-export:enabled {
+  box-shadow: var(--yui15-glow) !important;
+  outline: 2px solid rgb(91 178 247 / 90%);
+  outline-offset: 1px;
+}
+
+#react-chat-window-overlay[data-yui15-action] button:focus-visible {
+  outline: 2px solid var(--nk-ink, #24578e);
+  outline-offset: 2px;
+}

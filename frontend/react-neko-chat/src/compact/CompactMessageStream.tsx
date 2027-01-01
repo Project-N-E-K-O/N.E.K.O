@@ -47,6 +47,10 @@ export function CompactMessageStream({
       data-compact-geometry-item={compactSpeechTickerInteractive || compactSpeechExpanded ? 'speech' : undefined}
       data-compact-no-drag={compactSpeechExpanded ? 'true' : undefined}
       tabIndex={compactSpeechTickerInteractive ? 0 : -1}
+      onTransitionEnd={event => {
+        // The send button can finish moving after the final render of a line.
+        if (event.target === event.currentTarget && event.propertyName === 'max-width') speech.measureSpeech();
+      }}
       onMouseDown={(event) => {
         // 展开着的时候点一下仍然是「点进去打字」
         if (compactSpeechPositionRef.current !== 'inline') return;
@@ -62,7 +66,7 @@ export function CompactMessageStream({
         setCompactSpeechExpandedState(false, { quiet: true });
       }}
     >
-      <span className="compact-chat-speech-label" aria-hidden="true" />
+      <span className="compact-chat-speech-label" hidden={!speech.compactSpeechHasContent} aria-hidden="true" />
       <span className="compact-chat-speech-view">
         <span className="compact-chat-speech-line">
           <span

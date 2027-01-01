@@ -1,4 +1,6 @@
 import { createChatStore } from './chat-store';
+import { afterChat } from './composer/AfterChatIdeas';
+import { openPractice, setPracticeCue, closePractice, dropPracticeTool, beginPracticeExport } from './practice';
 import {
   mount,
   mountAvatarToolEditor,
@@ -11,7 +13,14 @@ import { mountPluginContent, unmountPluginContent } from './mount-plugin-content
 
 const createStore = createChatStore;
 
+export const practice = {
+  open: openPractice, setCue: setPracticeCue, close: closePractice,
+  drop: dropPracticeTool, export: beginPracticeExport,
+};
+
 const api = {
+  afterChat,
+  practice,
   mount,
   unmount,
   mountChatWindow,
@@ -35,6 +44,7 @@ if (typeof window !== 'undefined') {
 }
 
 export {
+  afterChat,
   createStore,
   createChatStore,
   mount,

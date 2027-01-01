@@ -1,0 +1,70 @@
+{
+  "5001": [
+    "yuiGuide.lines.introGreetingReply",
+    "warm joyful first hello, say Lin Youyi clearly, take a little breath before offering a first gift, smiling"
+  ],
+  "5101": [
+    "avatarFloating.day1.capsuleDragHint",
+    "casual, show a friend the difference between a long drag and just one click, clear and light"
+  ],
+  "5102": [
+    "avatarFloating.day1.historyHandle",
+    "bright and helpful, invite a close friend to tap the little blue bar, emphasize the words blue bar clearly"
+  ],
+  "5103": [
+    "avatarFloating.day1.screenEntryInvite",
+    "excited curiosity about what a friend wants to share, smile, playful and sweet"
+  ],
+  "5104": [
+    "avatarFloating.day1.avatarZoomHint",
+    "friendly teasing, clear mouse wheel instruction, smile"
+  ],
+  "5201": [
+    "avatarFloating.day2.intro",
+    "little giggle, playfully sharing a secret hiding inside the chat box, excited"
+  ],
+  "5202": [
+    "avatarFloating.day2.galgameIntro",
+    "bright and enthusiastic, say the name Galgame Mode clearly then a playful smile"
+  ],
+  "5301": [
+    "avatarFloating.day3.introVoiceUsed",
+    "fondly remembering your friend's voice, shy and slightly excited"
+  ],
+  "5302": [
+    "avatarFloating.day3.wrapIntro",
+    "happy little goodbye after a great time together, warm and sincere"
+  ],
+  "5401": [
+    "avatarFloating.day4.intro",
+    "a little shy, light and hopeful as you ask to get closer"
+  ],
+  "5402": [
+    "avatarFloating.day4.modelBehavior",
+    "showing a friend the animation settings, make the two choices clear, gentle, confident"
+  ],
+  "5403": [
+    "avatarFloating.day4.privacyMode",
+    "reassure your friend about privacy, gently and clearly"
+  ],
+  "5404": [
+    "avatarFloating.day4.returnHome",
+    "gently offer to wait quietly, sweet affectionate tone"
+  ],
+  "5601": [
+    "avatarFloating.day6.intro",
+    "a playful fanfare, barely containing excitement, warm and conversational"
+  ],
+  "5602": [
+    "avatarFloating.day6.taskHud",
+    "sharing something exciting, clear instructions like a friend, conversational pace"
+  ],
+  "5603": [
+    "avatarFloating.day6.taskHudControl",
+    "bright and clear explanation, reassuring like a close friend"
+  ],
+  "5701": [
+    "avatarFloating.day7.memoryReview",
+    "gently sharing a treasured memory, softly amazed we went from strangers to friends, nostalgic, conversational and clear, lightly smile at the ending"
+  ]
+}

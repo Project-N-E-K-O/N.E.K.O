@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "九点四十那趟车，我的尾巴也想坐窗边。",
+    "replies": [
+      "分你半扇窗，耳朵尾巴轮着看。",
+      "（在纸上画只小船）咱俩划过去？"
+    ],
+    "context": "去看海的行程表上，列车九点四十从南站出发。"
+  },
+  "zh-TW": {
+    "line": "九點四十那班車，我的尾巴也想坐窗邊。",
+    "replies": [
+      "窗戶分你一半，耳朵跟尾巴輪流看。",
+      "（在紙上畫艘小船）不然我們划過去？"
+    ],
+    "context": "去看海的行程表上，列車九點四十從南站出發。"
+  },
+  "en": {
+    "line": "My tail wants a window seat on the nine forty train, too.",
+    "replies": [
+      "Half the window’s yours. Ears and tail take turns!",
+      "(I sketch a little boat.) What if we row there?"
+    ],
+    "context": "The seaside itinerary has the train leaving South Station at 9:40 a.m."
+  },
+  "ja": {
+    "line": "9時40分の電車、しっぽも窓際がいいって。",
+    "replies": [
+      "窓は半分こ。耳としっぽは交代ね。",
+      "（余白に小舟を描く）二人で漕いで行く？"
+    ],
+    "context": "海へ行く予定表には、南駅を9時40分に出発するとある。"
+  },
+  "ko": {
+    "line": "아홉 시 사십 분 기차 말이야. 내 꼬리도 창가에 앉고 싶대.",
+    "replies": [
+      "창문 반은 네 거야. 귀랑 꼬리는 번갈아 봐.",
+      "(종이에 작은 배를 그린다) 우리 노 저어 갈까?"
+    ],
+    "context": "바다 보러 가는 일정표에 기차는 9시 40분에 남역에서 출발한다고 적혀 있다."
+  },
+  "ru": {
+    "line": "Поезд в девять сорок? Мой хвост тоже хочет к окошку!",
+    "replies": [
+      "Пол-окна тебе. Ушки с хвостом — по очереди!",
+      "(Рисую на полях лодочку.) А давай на вёслах?"
+    ],
+    "context": "По расписанию поезд к морю отправляется с Южного вокзала в 9:40."
+  },
+  "es": {
+    "line": "En el tren de las nueve y cuarenta, mi cola también pide ventanilla.",
+    "replies": [
+      "Media ventana para ti. ¡Orejas y cola por turnos!",
+      "(Dibujo una barquita.) ¿Y si vamos remando?"
+    ],
+    "context": "Según el itinerario, el tren al mar sale de la Estación Sur a las 9:40."
+  },
+  "pt": {
+    "line": "No trem das nove e quarenta, minha cauda também quer ir na janela.",
+    "replies": [
+      "Metade da janela é sua. Orelhas e cauda se revezam!",
+      "(Desenho um barquinho.) E se a gente for remando?"
+    ],
+    "context": "No roteiro da viagem ao mar, o trem sai da Estação Sul às 9h40."
+  }
+}

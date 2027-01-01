@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "那就拿个小盒的尝尝。哎，第二盒半价……",
+        "pose": "peek",
+        "replies": [
+          "（又拿一盒草莓的）凑一对。",
+          "（推着车往前走）先买一盒。"
+        ]
+      },
+      "B": {
+        "line": "我买糖也捏，不过我专挑拆起来没声儿的。",
+        "pose": "aside",
+        "replies": [
+          "方便你半夜偷吃？",
+          "捏给你听的。一响，就有你的份。"
+        ]
+      },
+      "AA": {
+        "line": "草莓的归我啦！那我能拿一颗，换你一颗薄荷的吗？",
+        "pose": "ask",
+        "replies": [
+          "（结完账递颗薄荷糖）吃完喝口水。",
+          "干脆两盒对调吧。"
+        ]
+      },
+      "AB": {
+        "line": "推快点，我一般走到下个货架，就会掉头了。",
+        "pose": "lean",
+        "replies": [
+          "（一口气推到收银台）",
+          "（掉头）我给你买盒草莓的。"
+        ]
+      },
+      "BA": {
+        "line": "我就吃一颗！还特意等外头有车开过来才拆呢。",
+        "pose": "shy",
+        "replies": [
+          "车都开过去了，你还没拆完吧？",
+          "（掏出我的糖）下辆车，咱俩一起。"
+        ]
+      },
+      "BB": {
+        "line": "我还没问是什么味儿呢，手倒先伸出来了。",
+        "pose": "shy",
+        "replies": [
+          "（在你手心放一颗奶糖）",
+          "（把整袋糖交到你手里）"
+        ]
+      },
+      "AAA": {
+        "line": "这水是常温的？我怎么喝出冰碴子来了！",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "那不行！我就馋你那一颗。第二颗我还想吃草莓的。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "这回没掉头！……怎么收银台也摆了一排糖啊？",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "哎，说好我请你的。怎么又是你给我买草莓糖啦？",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "以前是。现在我买两头一拧的，一声车铃就够啦。",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "你那颗这么响，得等辆大卡车……来了来了！",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "奶糖！你等我换只手，再捏一声行不行？",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "整袋啊？那现在轮到我捏啦。手伸过来。",
+        "pose": "lean"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "那先拿小盒的試試看。欸，第二件半價耶……",
+        "pose": "peek",
+        "replies": [
+          "（再拿一盒草莓口味的）剛好兩盒。",
+          "（把推車往前推）先買一盒就好。"
+        ]
+      },
+      "B": {
+        "line": "我買糖也會捏耶。不過我都挑拆開來沒聲音的。",
+        "pose": "aside",
+        "replies": [
+          "方便妳半夜偷吃嗎？",
+          "捏給妳聽的。一響，就有妳的份。"
+        ]
+      },
+      "AA": {
+        "line": "草莓的歸我囉！那我可以拿一顆，跟你換一顆薄荷的嗎？",
+        "pose": "ask",
+        "replies": [
+          "（結完帳遞顆薄荷糖）吃完喝口水。",
+          "乾脆兩盒交換吧。"
+        ]
+      },
+      "AB": {
+        "line": "推快一點，我每次走到下一排，就忍不住想回頭拿。",
+        "pose": "lean",
+        "replies": [
+          "（一口氣推到收銀台）",
+          "（掉頭）我買一盒草莓的給妳。"
+        ]
+      },
+      "BA": {
+        "line": "我只吃一顆喔！還特地等外面有車經過才拆耶。",
+        "pose": "shy",
+        "replies": [
+          "車都開走了，妳還沒拆完吧？",
+          "（拿出我的糖）下一台車來，一起拆。"
+        ]
+      },
+      "BB": {
+        "line": "我都還沒問是什麼口味，手就自己伸出去了。",
+        "pose": "shy",
+        "replies": [
+          "（在她手心放一顆牛奶糖）",
+          "（把整包糖放到她手上）"
+        ]
+      },
+      "AAA": {
+        "line": "這是常溫水喔？怎麼喝起來好像有碎冰！",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "不行啦！我只想吃你那一顆。第二顆我還想吃草莓的。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "這次沒回頭！……怎麼連收銀台都擺了一整排糖啊？",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "欸，說好我請你的。怎麼又變成你買草莓糖給我啦？",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "以前會。現在我都買兩頭一扭就開的，腳踏車叮一聲就夠了。",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "你那顆那麼大聲，得等大卡車……來了來了！",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "牛奶糖！等我換一隻手，你可不可以再捏一下？",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "整包喔？那現在換我捏了。手伸出來。",
+        "pose": "lean"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "Let’s get a little box of mints to try. Oh, the second box is half price…",
+        "pose": "peek",
+        "replies": [
+          "(I grab a box of strawberry ones.) There’s our pair.",
+          "(I push the cart on.) Just the one for now."
+        ]
+      },
+      "B": {
+        "line": "I squeeze the wrappers too, but I pick the ones I can open without a sound.",
+        "pose": "aside",
+        "replies": [
+          "For sneaking candy at midnight?",
+          "That crinkle was for you. Hear it? That means you get one."
+        ]
+      },
+      "AA": {
+        "line": "Dibs on strawberry! Can I trade you one for a mint?",
+        "pose": "ask",
+        "replies": [
+          "(After checkout, I hand her a mint.) Have some water after that.",
+          "How about we just swap boxes?"
+        ]
+      },
+      "AB": {
+        "line": "Push faster! I usually make it as far as the next shelf before I turn around.",
+        "pose": "lean",
+        "replies": [
+          "(I push the cart straight to checkout.)",
+          "(I turn back.) I’ll get you a box of strawberry ones."
+        ]
+      },
+      "BA": {
+        "line": "Just one piece! I even wait for a car to go by before I unwrap it.",
+        "pose": "shy",
+        "replies": [
+          "Bet the car’s long gone by the time you get it open.",
+          "(I take out my candy.) Next car, we go together."
+        ]
+      },
+      "BB": {
+        "line": "I haven’t even asked what flavor it is and I’ve already got my hand out.",
+        "pose": "shy",
+        "replies": [
+          "(I put a milk candy in your palm.)",
+          "(I hand you the whole bag.)"
+        ]
+      },
+      "AAA": {
+        "line": "This water’s room temperature? How come I can feel ice crunching between my teeth?",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "No way! I only want one mint. My second piece is gonna be strawberry.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "We made it without turning back! …Why is there a whole row of candy at checkout?",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "Hey, my treat, remember? How’d you end up buying me strawberry candy again?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Used to be. Now I get the twist wrappers. Even a bicycle bell gives me enough time.",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "With that wrapper of yours, we’ll need a big truck… Here comes one!",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "Milk candy! Hang on, let me switch hands. Can you make it crinkle again?",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "The whole bag? My turn to make it crinkle, then. Hold out your hand.",
+        "pose": "lean"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "じゃ、小さい箱ので試してみよっか。あっ、二箱目は半額だって……",
+        "pose": "peek",
+        "replies": [
+          "（いちご味をもう一箱取る）これでふたつ。",
+          "（カートを押して進む）まずは一箱ね。"
+        ]
+      },
+      "B": {
+        "line": "私も買うとき、包み紙鳴らしてみるよ。開けても音がしないのを選ぶんだけど。",
+        "pose": "aside",
+        "replies": [
+          "夜中にこっそり食べるため？",
+          "ユーイに聞かせたくて。鳴ったら一個あげる合図だよ。"
+        ]
+      },
+      "AA": {
+        "line": "じゃ、いちごは私のね！ねえ、一個だけミントと交換しない？",
+        "pose": "ask",
+        "replies": [
+          "（会計のあと、ミント飴を渡す）食べたら水飲んでみて。",
+          "いっそ箱ごと取り替えよっか。"
+        ]
+      },
+      "AB": {
+        "line": "もっと速く押して！私、たいてい次の棚まで行くと引き返しちゃうの。",
+        "pose": "lean",
+        "replies": [
+          "（レジまで一気にカートを押す）",
+          "（引き返す）いちご味、買ってあげる。"
+        ]
+      },
+      "BA": {
+        "line": "一個だけだよ！わざわざ外を車が通るのを待って開けてるんだから。",
+        "pose": "shy",
+        "replies": [
+          "開け終わる前に車、通り過ぎちゃうでしょ？",
+          "（自分の飴を出す）次の車で、一緒にね。"
+        ]
+      },
+      "BB": {
+        "line": "何味か聞く前に、もう手が出ちゃった。",
+        "pose": "shy",
+        "replies": [
+          "（手のひらにミルク飴をひとつのせる）",
+          "（袋ごと手渡す）"
+        ]
+      },
+      "AAA": {
+        "line": "これ、ほんとに常温の水？氷のつぶつぶまで入ってる気がするよ！",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "それはダメ！ほしいのはその一個だけ。二個目はいちご味がいいもん。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "引き返さずに来れた！……なんでレジにも飴がずらっと並んでるの？",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "あれ、私がおごるって言ったのに。また私がいちご飴、買ってもらってる！",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "前はね。今は両端をひねるだけのにしたから、自転車のチリンで間に合うよ。",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "そっちの、音大きいから、トラックが来るまで……来た来た！",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "ミルク飴だ！今、反対の手出すから、もう一回鳴らしてくれる？",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "ひと袋まるごと？じゃ、今度は私が鳴らす番だね。手、出して。",
+        "pose": "lean"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "그럼 작은 통으로 맛만 보자. 어, 두 번째 통은 반값이래…",
+        "pose": "peek",
+        "replies": [
+          "(딸기 맛도 한 통 집는다) 짝 맞춰 주자.",
+          "(카트를 밀고 간다) 우선 한 통만 사자."
+        ]
+      },
+      "B": {
+        "line": "나도 사탕 살 때 꼭 눌러 봐. 난 뜯을 때 제일 조용한 걸 골라.",
+        "pose": "aside",
+        "replies": [
+          "한밤중에 몰래 먹으려고?",
+          "들으라고 낸 소리야. 바스락하면 네 몫도 있어."
+        ]
+      },
+      "AA": {
+        "line": "딸기는 내 거다! 나 한 알 줄 테니까 민트 한 알이랑 바꿀래?",
+        "pose": "ask",
+        "replies": [
+          "(계산하고 민트 사탕을 건넨다) 먹고 물 마셔 봐.",
+          "아예 통째로 바꾸자."
+        ]
+      },
+      "AB": {
+        "line": "빨리 밀어. 나 보통 다음 진열대쯤 가면 다시 돌아가거든.",
+        "pose": "lean",
+        "replies": [
+          "(단숨에 계산대까지 밀고 간다)",
+          "(뒤로 돈다) 내가 딸기 맛 한 통 사 줄게."
+        ]
+      },
+      "BA": {
+        "line": "딱 한 알만 먹어! 밖에 차 지나갈 때까지 기다렸다가 깐다니까.",
+        "pose": "shy",
+        "replies": [
+          "차 다 지나갔는데도 다 못 깠지?",
+          "(내 사탕을 꺼낸다) 다음 차엔 같이 까자."
+        ]
+      },
+      "BB": {
+        "line": "무슨 맛인지 물어보지도 않았는데 손부터 나갔네.",
+        "pose": "shy",
+        "replies": [
+          "(손바닥에 우유 사탕 하나를 놓는다)",
+          "(사탕 봉지를 통째로 건넨다)"
+        ]
+      },
+      "AAA": {
+        "line": "이거 미지근한 물 맞아? 왜 얼음 조각이 씹히는 것 같지!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "그건 안 돼! 딱 네 거 하나만 먹고 싶어. 그다음엔 딸기 맛 먹을래.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "안 돌아갔다! …근데 왜 계산대에도 사탕이 쫙 깔려 있지?",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "내가 사 준댔잖아. 왜 또 네가 나한테 딸기 사탕을 사 줘?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "예전엔 그랬지. 요즘은 양쪽만 비틀면 돼. 자전거 벨 한 번이면 끝!",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "네 건 워낙 시끄러워서 큰 트럭이 지나가야… 온다, 온다!",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "우유 사탕! 잠깐, 나 손 좀 바꾸고. 한 번만 더 바스락해 줄래?",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "한 봉지 다? 그럼 이번엔 내가 바스락할 차례야. 손 내밀어 봐.",
+        "pose": "lean"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "Возьмём маленькую коробочку на пробу. Ой, а вторая за полцены…",
+        "pose": "peek",
+        "replies": [
+          "(Беру ещё коробочку клубничных.) Для пары.",
+          "(Толкаю тележку дальше.) Пока возьмём одну."
+        ]
+      },
+      "B": {
+        "line": "Я тоже шуршу, когда выбираю. Только ищу те, что можно развернуть без звука.",
+        "pose": "aside",
+        "replies": [
+          "Чтобы тайком есть по ночам?",
+          "Я для тебя шуршу. Услышишь шорох — тебе тоже достанется."
+        ]
+      },
+      "AA": {
+        "line": "Клубничные мои! А можно одну поменять на твою мятную?",
+        "pose": "ask",
+        "replies": [
+          "(После кассы протягиваю мятную.) А теперь глотни воды.",
+          "Давай сразу коробочками поменяемся."
+        ]
+      },
+      "AB": {
+        "line": "Толкай быстрее. У следующего стеллажа я обычно разворачиваюсь.",
+        "pose": "lean",
+        "replies": [
+          "(Качу тележку без остановки до самой кассы.)",
+          "(Разворачиваюсь.) Куплю тебе коробочку клубничных."
+        ]
+      },
+      "BA": {
+        "line": "Всего одну! Разворачиваю её, только когда за окном проезжает машина.",
+        "pose": "shy",
+        "replies": [
+          "Машина уже за поворотом, а ты всё ещё шуршишь?",
+          "(Достаю конфету.) Как поедет следующая, шуршим вместе."
+        ]
+      },
+      "BB": {
+        "line": "Я ещё даже не спросила, с чем конфета, а рука уже тянется.",
+        "pose": "shy",
+        "replies": [
+          "(Кладу тебе на ладонь молочную ириску.)",
+          "(Вручаю тебе весь пакет конфет.)"
+        ]
+      },
+      "AAA": {
+        "line": "Это точно вода комнатной температуры? А почему в ней как будто льдинки?",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Нет уж! Я хочу только одну твою. А вторую опять клубничную.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Ура, не развернулись! …А зачем у кассы тоже целый ряд конфет?",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "Эй, я же собиралась тебя угостить. Почему ты опять покупаешь мне клубничные конфеты?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Раньше да. А теперь тяну за хвостики фантика, и всё! Хватает велосипедного звонка.",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "С твоим-то фантиком придётся ждать грузовик… Едет, едет!",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "Ириска! Погоди, я другую руку подставлю. А ты ещё разок пошуршишь?",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "Весь пакет? Тогда моя очередь шуршать. Подставляй ладошку!",
+        "pose": "lean"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "Probemos con una cajita. Uy, la segunda está a mitad de precio…",
+        "pose": "peek",
+        "replies": [
+          "(Añado una de fresa.) Ya tenemos el par.",
+          "(Empujo el carrito.) Primero una sola caja."
+        ]
+      },
+      "B": {
+        "line": "Yo también aprieto los envoltorios, pero escojo los que se abren sin hacer ruido.",
+        "pose": "aside",
+        "replies": [
+          "¿Para comer dulces a escondidas a medianoche?",
+          "Hago ruido para que sepas que te toca uno."
+        ]
+      },
+      "AA": {
+        "line": "¡La de fresa es mía! Oye, ¿te cambio uno de fresa por uno de menta?",
+        "pose": "ask",
+        "replies": [
+          "(Después de pagar le doy uno de menta.) Luego bebe un poco de agua.",
+          "¿Y si cambiamos las cajas enteras?"
+        ]
+      },
+      "AB": {
+        "line": "¡Más rápido! En cuanto llego al siguiente pasillo, siempre me doy la vuelta.",
+        "pose": "lean",
+        "replies": [
+          "(Empujo el carrito hasta la caja sin parar.)",
+          "(Doy la vuelta.) Te compro una cajita de fresa."
+        ]
+      },
+      "BA": {
+        "line": "¡Solo uno! Hasta espero a que pase un coche para desenvolverlo.",
+        "pose": "shy",
+        "replies": [
+          "Y cuando ya pasó el coche, ¿sigues peleando con el envoltorio?",
+          "(Saco mi caramelo.) Al próximo coche, los dos a la vez."
+        ]
+      },
+      "BB": {
+        "line": "Todavía no te pregunto de qué sabor es y ya tengo la mano extendida.",
+        "pose": "shy",
+        "replies": [
+          "(Le pongo un caramelo de leche en la palma.)",
+          "(Le dejo la bolsa entera en la mano.)"
+        ]
+      },
+      "AAA": {
+        "line": "¿Esta agua está a temperatura ambiente? ¡Si hasta siento trocitos de hielo!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "¡No, que solo quiero uno de los tuyos! El segundo lo quiero de fresa.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "¡No me di la vuelta!… ¿Y por qué aquí en la caja también hay toda una fila de dulces?",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "Oye, te iba a invitar yo. ¿Cómo acabaste comprándome otra vez caramelos de fresa?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Antes sí. Ahora compro de los que se abren con un giro. ¡Con un timbre de bici me basta!",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "Con lo que suena el tuyo, habrá que esperar a que pase un camión enorme… ¡Ahí viene!",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "¡De leche! Espera, me lo paso a la otra mano. ¿Haces ese ruidito otra vez?",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "¿La bolsa entera? Entonces me toca hacer ruido a mí. A ver, dame la mano.",
+        "pose": "lean"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Vamos pegar a caixinha só pra provar. Opa, a segunda sai pela metade do preço…",
+        "pose": "peek",
+        "replies": [
+          "(Pego uma de morango também.) Pronto, um par.",
+          "(Empurro o carrinho.) Uma só, por enquanto."
+        ]
+      },
+      "B": {
+        "line": "Eu também aperto o papel antes de comprar, mas só levo as que abrem sem fazer barulho.",
+        "pose": "aside",
+        "replies": [
+          "Pra comer escondida de madrugada?",
+          "É pra você ouvir. Fez barulho, tem uma pra você."
+        ]
+      },
+      "AA": {
+        "line": "A de morango é minha! Posso trocar uma balinha por uma das suas de menta?",
+        "pose": "ask",
+        "replies": [
+          "(Depois de pagar, te dou uma de menta.) Agora bebe água.",
+          "Vamos trocar as caixas de uma vez!"
+        ]
+      },
+      "AB": {
+        "line": "Empurra mais rápido. Eu costumo dar meia-volta quando chego na próxima prateleira.",
+        "pose": "lean",
+        "replies": [
+          "(Vou direto pro caixa, sem parar.)",
+          "(Dou meia-volta.) Vou te comprar balas de morango."
+        ]
+      },
+      "BA": {
+        "line": "Eu só como uma! Até espero passar um carro lá fora pra abrir o papel.",
+        "pose": "shy",
+        "replies": [
+          "Aposto que o carro passa antes de você conseguir abrir.",
+          "(Pego minha bala.) No próximo carro a gente abre junto."
+        ]
+      },
+      "BB": {
+        "line": "Olha, nem perguntei de que sabor é e já estendi a mão.",
+        "pose": "shy",
+        "replies": [
+          "(Ponho uma bala de leite na palma da sua mão.)",
+          "(Te entrego o pacote inteiro.)"
+        ]
+      },
+      "AAA": {
+        "line": "Como assim, a água não tava gelada? Eu senti até umas pedrinhas de gelo!",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Ah, não! Eu só tô de olho nessa primeira bala. A segunda eu quero de morango.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Dessa vez não voltei!… Mas por que tem uma fileira de balas no caixa também?",
+        "pose": "surprise"
+      },
+      "ABB": {
+        "line": "Ué, hoje era por minha conta. Lá vai você me comprar bala de morango de novo!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Antes, sim. Agora compro as de torcer as pontas. Até uma buzina de bicicleta dá conta!",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "Com esse barulho todo, a sua vai ter que esperar um caminhão… Lá vem um!",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "Bala de leite! Peraí, deixa eu trocar de mão. Dá pra fazer o barulhinho de novo?",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "O pacote inteiro? Então agora eu é que vou fazer barulho. Estende a mão.",
+        "pose": "lean"
+      }
+    }
+  }
+}

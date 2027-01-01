@@ -34,6 +34,8 @@ _CASCADE = (
     "stellar-history-and-export.css",
     "stellar-cards.css",
     "stellar-responsive-and-overrides.css",
+    "practice.css",
+    "after-chat.css",
 )
 
 

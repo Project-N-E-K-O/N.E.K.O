@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "听好喽，浪在右边拍一下船，我在左边的耳机里敲一下。",
+        "pose": "listen",
+        "replies": [
+          "（在行李箱上补第三下）",
+          "（把左耳机朝向海面）你也听听。"
+        ]
+      },
+      "B": {
+        "line": "你拉慢点儿。行李箱的轮子过砖缝那两下，像不像火车？",
+        "pose": "peek",
+        "replies": [
+          "（把箱子往回拉两格）",
+          "（提起箱子）这下只剩浪声了。"
+        ]
+      },
+      "AA": {
+        "line": "三下，开船啦！那回家以后，咱们敲哪儿？",
+        "pose": "bounce",
+        "replies": [
+          "吃早饭的时候，拿勺子敲碗边。",
+          "（在桌子底下轻轻敲三下）"
+        ]
+      },
+      "AB": {
+        "line": "听见啦。浪退回去的时候，底下还有一层沙沙声。",
+        "pose": "lean",
+        "replies": [
+          "那是小石子在翻身。",
+          "（翻过一页书）跟这个像不像？"
+        ]
+      },
+      "BA": {
+        "line": "还会倒着开呀！那咱们退回哪一站？",
+        "pose": "surprise",
+        "replies": [
+          "退到刚才收行李的时候。",
+          "门铃响的前一秒。"
+        ]
+      },
+      "BB": {
+        "line": "咦，右边那阵浪退下去，像不像箱子的拉链声？",
+        "pose": "listen",
+        "replies": [
+          "那海往箱子里装了什么？",
+          "（慢慢拉上外套拉链）是这样吗？"
+        ]
+      },
+      "AAA": {
+        "line": "等粥晃到碗边，我就喊开船。你先把油条扶稳啦！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "我怎么跟着把脚抬起来了……总觉得桌子底下要涨潮。",
+        "pose": "surprise"
+      },
+      "ABA": {
+        "line": "晒完肚皮晒后背，海还挺会照顾它们的嘛。",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "像……先别翻下一页。我想听听浪能不能接上。",
+        "pose": "listen"
+      },
+      "BAA": {
+        "line": "充电线，装好了。耳机……这次别装，我还在里面呢！",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "那我抢在门铃前面……叮咚！开门呀，是我。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "沙子呀。回家一脱鞋……哎，怎么装错地方了？",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "就是这个！下回穿外套，我得扭头往右边找海了。",
+        "pose": "shy"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "聽好囉，右邊的浪拍一下船，我就在左邊的耳機裡敲一下。",
+        "pose": "listen",
+        "replies": [
+          "（在行李箱上補敲第三下）",
+          "（把左耳的耳機朝向海面）妳也聽聽。"
+        ]
+      },
+      "B": {
+        "line": "你拉慢一點。輪子滾過地磚縫那兩聲，像不像火車？",
+        "pose": "peek",
+        "replies": [
+          "（把行李箱往回拉兩格）",
+          "（提起行李箱）這下只剩海浪聲了。"
+        ]
+      },
+      "AA": {
+        "line": "三聲，開船囉！那回家以後，我們要敲哪裡？",
+        "pose": "bounce",
+        "replies": [
+          "吃早餐的時候，用湯匙敲碗邊。",
+          "（在桌子底下輕輕敲三下）"
+        ]
+      },
+      "AB": {
+        "line": "聽到了！浪退回去的時候，還有一點沙沙的聲音耶。",
+        "pose": "lean",
+        "replies": [
+          "那是小石頭在翻身。",
+          "（翻了一頁書）像不像這個？"
+        ]
+      },
+      "BA": {
+        "line": "還可以倒著開喔！那我們要退回哪一站？",
+        "pose": "surprise",
+        "replies": [
+          "退回剛剛收行李的時候。",
+          "門鈴響的前一秒。"
+        ]
+      },
+      "BB": {
+        "line": "咦？右邊海浪退下去那一聲，像不像在拉行李箱的拉鍊？",
+        "pose": "listen",
+        "replies": [
+          "那海幫我們裝了什麼進去？",
+          "（慢慢拉上外套的拉鍊）這樣嗎？"
+        ]
+      },
+      "AAA": {
+        "line": "等粥晃到碗邊，我就喊開船。你先把油條扶好喔！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "我怎麼也跟著把腳抬起來了……總覺得桌子底下要漲潮了。",
+        "pose": "surprise"
+      },
+      "ABA": {
+        "line": "曬完肚子換曬背，大海還真會照顧它們耶。",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "好像喔……先別翻下一頁。我想聽聽看，海浪接不接得上。",
+        "pose": "listen"
+      },
+      "BAA": {
+        "line": "充電線，收好了。耳機……這次先別收，我還在裡面耶！",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "那我要搶在門鈴前面……叮咚！開門，是我啦。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "沙子啊。回家鞋子一脫……欸，怎麼裝錯地方了？",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "就是這個！下次穿外套，我大概會往右邊轉頭找海吧。",
+        "pose": "shy"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "Listen. A wave taps the boat on your right, and I tap back in your left earbud.",
+        "pose": "listen",
+        "replies": [
+          "(I add a third tap on my suitcase.)",
+          "(I turn the left earbud toward the sea.) Have a listen."
+        ]
+      },
+      "B": {
+        "line": "Slow down a little. Hear those wheels go over the tiles? Like a little train.",
+        "pose": "peek",
+        "replies": [
+          "(I roll the suitcase back two tiles.)",
+          "(I pick up the suitcase.) Just the waves now."
+        ]
+      },
+      "AA": {
+        "line": "Three taps and we’re off! What do we tap on when we get home?",
+        "pose": "bounce",
+        "replies": [
+          "A spoon on the rim of a breakfast bowl.",
+          "(I tap three times under the table, softly.)"
+        ]
+      },
+      "AB": {
+        "line": "I hear it! When the wave pulls back, there’s a little rustle underneath.",
+        "pose": "lean",
+        "replies": [
+          "That’s the pebbles turning over.",
+          "(I turn a page in a book.) Like this?"
+        ]
+      },
+      "BA": {
+        "line": "It goes in reverse, too? Which stop should we go back to?",
+        "pose": "surprise",
+        "replies": [
+          "Back to when we were packing.",
+          "One second before the doorbell rang."
+        ]
+      },
+      "BB": {
+        "line": "That wave pulling back on the right… Sounds like your suitcase zipper, doesn’t it?",
+        "pose": "listen",
+        "replies": [
+          "What did the sea pack for us?",
+          "(I slowly zip up my jacket.) Like this?"
+        ]
+      },
+      "AAA": {
+        "line": "When the porridge hits the rim, I’ll yell “All aboard!” Hold on to your fried dough!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Why did I just lift my feet? Feels like the tide’s coming in under the table.",
+        "pose": "surprise"
+      },
+      "ABA": {
+        "line": "Bellies in the sun, then backs. The sea takes good care of those little pebbles.",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "Yeah… Wait, don’t turn the page yet. Let’s hear if the waves take over.",
+        "pose": "listen"
+      },
+      "BAA": {
+        "line": "Charging cable, packed. Headphones… Wait, don’t pack those. I’m still in here!",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "I’ll beat the doorbell to it… Ding-dong! Open up, it’s me.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Sand. Just take off your shoes when we get home… Oh, it packed the wrong thing!",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "That’s it! Next time I zip up my jacket, I’ll be looking to my right for the sea.",
+        "pose": "shy"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "よく聞いててね。右で波が船をたたいたら、左のイヤホンで私がトンってするよ。",
+        "pose": "listen",
+        "replies": [
+          "（三つ目のトンを、スーツケースで鳴らす）",
+          "（左のイヤホンを海に向ける）そっちも聞いて。"
+        ]
+      },
+      "B": {
+        "line": "もうちょっとゆっくり引いてみて。タイルの継ぎ目で車輪がガタンゴトン。電車みたいだね！",
+        "pose": "peek",
+        "replies": [
+          "（バッグをタイル二枚ぶん引き戻す）",
+          "（バッグを持ち上げる）これで波の音だけだね。"
+        ]
+      },
+      "AA": {
+        "line": "三つ鳴ったら出航！ねえ、家に帰ったら、どこをたたこうか？",
+        "pose": "bounce",
+        "replies": [
+          "朝ごはんのとき、スプーンでおわんのふちを。",
+          "（テーブルの下でそっと三回たたく）"
+        ]
+      },
+      "AB": {
+        "line": "聞こえたよ。波が引いてくとき、その下でもうひとつ、さらさらって音がする。",
+        "pose": "lean",
+        "replies": [
+          "小石が寝返り打ってるんだよ。",
+          "（本を一枚めくる）この音に似てる？"
+        ]
+      },
+      "BA": {
+        "line": "バックもできるんだ！どの駅まで戻ろっか？",
+        "pose": "surprise",
+        "replies": [
+          "さっき荷造りしてたところまで。",
+          "チャイムが鳴る一秒前まで。"
+        ]
+      },
+      "BB": {
+        "line": "あれ、今、右で波が引いた音、バッグのファスナーみたいじゃなかった？",
+        "pose": "listen",
+        "replies": [
+          "海はバッグに何を詰めたのかな？",
+          "（上着のファスナーをゆっくり閉める）こんな感じ？"
+        ]
+      },
+      "AAA": {
+        "line": "おかゆの波がふちまで来たら、出航って言うね。揚げパン、しっかり支えててよ！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "思わず足、上げちゃった……テーブルの下、そろそろ潮が満ちてきそうで。",
+        "pose": "surprise"
+      },
+      "ABA": {
+        "line": "おなかを日に当てたら、今度は背中。海って、けっこう世話好きなんだね。",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "似てる……次のページ、まだめくらないでね。波が続きを読んでくれるかな。",
+        "pose": "listen"
+      },
+      "BAA": {
+        "line": "充電ケーブル、入れた。イヤホンは……今度はしまわないで！私、まだ中にいるよ！",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "じゃ、チャイムより先に私が……ピンポーン！開けて、私だよ。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "砂だよ。家に帰って靴を脱ぐとね……あれ、入れるところ、間違えてる？",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "それそれ！次に上着を着るとき、右を向いて海を探しちゃいそう。",
+        "pose": "shy"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "잘 들어 봐. 오른쪽에서 파도가 배를 철썩 치면 왼쪽 이어폰에서 내가 톡!",
+        "pose": "listen",
+        "replies": [
+          "(캐리어를 두드려 세 번째 소리를 보탠다)",
+          "(왼쪽 이어폰을 바다로 돌린다) 너도 들어 봐."
+        ]
+      },
+      "B": {
+        "line": "좀 천천히 끌어 봐. 바퀴가 보도블록 틈에서 덜컹덜컹, 꼭 기차 같지?",
+        "pose": "peek",
+        "replies": [
+          "(캐리어를 두 칸 뒤로 끈다)",
+          "(캐리어를 든다) 이젠 파도 소리만 나네."
+        ]
+      },
+      "AA": {
+        "line": "세 번 울렸으니 출항! 그럼 집에 가선 어딜 두드릴까?",
+        "pose": "bounce",
+        "replies": [
+          "아침 먹을 때 숟가락으로 그릇 가장자리를 톡.",
+          "(책상 밑에서 살짝 세 번 두드린다)"
+        ]
+      },
+      "AB": {
+        "line": "들린다! 파도가 빠져나갈 때 밑에서 사르륵 소리도 나.",
+        "pose": "lean",
+        "replies": [
+          "조약돌들이 돌아눕는 소리야.",
+          "(책을 한 장 넘긴다) 이 소리랑 비슷해?"
+        ]
+      },
+      "BA": {
+        "line": "후진도 되는 기차였어? 그럼 어느 역까지 돌아갈까?",
+        "pose": "surprise",
+        "replies": [
+          "아까 짐 싸던 때로 돌아가자.",
+          "초인종 울리기 딱 일 초 전으로."
+        ]
+      },
+      "BB": {
+        "line": "어? 오른쪽에서 파도 빠지는 소리, 꼭 캐리어 지퍼 소리 같지 않아?",
+        "pose": "listen",
+        "replies": [
+          "그럼 바다가 캐리어에 뭘 넣었을까?",
+          "(겉옷 지퍼를 천천히 올린다) 이렇게?"
+        ]
+      },
+      "AAA": {
+        "line": "죽이 찰랑하면 내가 출항을 외칠게. 꽈배기 꼭 잡고 있어!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "나 왜 발부터 들었지… 책상 밑으로 밀물이 들어올 것만 같아.",
+        "pose": "surprise"
+      },
+      "ABA": {
+        "line": "배에 햇볕 다 쬐면 등도 쬐라고? 바다가 참 자상하네.",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "비슷해… 다음 장은 잠깐만. 파도가 바로 이어서 소리 내나 들어 보자.",
+        "pose": "listen"
+      },
+      "BAA": {
+        "line": "충전선은 챙겼고. 이어폰… 이번엔 넣지 마! 나 아직 안에 있어!",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "그럼 초인종보다 내가 먼저… 딩동! 문 열어 줘, 나야.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "모래! 집에 와서 신발을 벗으면… 어? 엉뚱한 데 넣었네.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "맞아, 이거야! 이제 겉옷 입을 때마다 오른쪽에서 바다를 찾겠어.",
+        "pose": "shy"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "Слушай. Справа волна стукнет в борт, а слева я тебе в наушник постучу.",
+        "pose": "listen",
+        "replies": [
+          "(В такт стучу по сумке. Вот и третий стук.)",
+          "(Поворачиваю левый наушник к морю.) И ты послушай."
+        ]
+      },
+      "B": {
+        "line": "Кати сумку помедленнее. Слышишь, как колёсики по стыкам стучат? Прямо как поезд!",
+        "pose": "peek",
+        "replies": [
+          "(Откатываю сумку на две плитки назад.)",
+          "(Поднимаю сумку.) Теперь только волны слышно."
+        ]
+      },
+      "AA": {
+        "line": "Три стука, отплываем! А дома мы по чему будем стучать?",
+        "pose": "bounce",
+        "replies": [
+          "За завтраком ложкой по краю тарелки.",
+          "(Тихонько стучу трижды снизу по столу.)"
+        ]
+      },
+      "AB": {
+        "line": "Слышу! Когда волна откатывается, под ней что-то ещё шуршит.",
+        "pose": "lean",
+        "replies": [
+          "Это камешки переворачиваются на другой бок.",
+          "(Переворачиваю страницу.) Похоже на этот звук?"
+        ]
+      },
+      "BA": {
+        "line": "А поезд у нас и задом наперёд ходит! До какой станции вернёмся?",
+        "pose": "surprise",
+        "replies": [
+          "Туда, где мы ещё собираем вещи.",
+          "За секунду до звонка в дверь."
+        ]
+      },
+      "BB": {
+        "line": "Ой, а эта волна справа, когда отходит… Похоже, будто на сумке молнию застёгивают?",
+        "pose": "listen",
+        "replies": [
+          "А что море нам в сумку положило?",
+          "(Медленно застёгиваю молнию на куртке.) Вот так?"
+        ]
+      },
+      "AAA": {
+        "line": "Каша доплывёт до края тарелки, и отчаливаем! Держи булочку крепче!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "А я-то зачем ноги подняла… Такое чувство, что под столом сейчас начнётся прилив.",
+        "pose": "surprise"
+      },
+      "ABA": {
+        "line": "То животик на солнце, то спинка. Море за ними хорошо ухаживает!",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "Похоже… Погоди листать. Хочу послушать, подхватит ли волна.",
+        "pose": "listen"
+      },
+      "BAA": {
+        "line": "Так, кабель в сумке. Наушники… В этот раз не клади, я же ещё внутри!",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "Тогда я первая… Динь-дон! Открывай, это я!",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Песок. Приедем домой, снимем обувь… Ой, кажется, оно не туда его насыпало.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "Точно! Теперь буду застёгивать куртку и искать море справа.",
+        "pose": "shy"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "Escucha. Una ola golpea el barco a la derecha y yo doy un golpecito en el auricular izquierdo.",
+        "pose": "listen",
+        "replies": [
+          "(Doy el tercer golpecito en la maleta.)",
+          "(Giro el auricular izquierdo hacia el mar.) Escucha tú también."
+        ]
+      },
+      "B": {
+        "line": "Ve más despacio. ¿Oyes las ruedas al pasar de baldosa en baldosa? ¿A que suenan a tren?",
+        "pose": "peek",
+        "replies": [
+          "(Hago retroceder la maleta dos baldosas.)",
+          "(Levanto la maleta.) Ya solo se oyen las olas."
+        ]
+      },
+      "AA": {
+        "line": "¡Tres golpes y zarpamos! Y cuando volvamos a casa, ¿dónde damos los tres golpes?",
+        "pose": "bounce",
+        "replies": [
+          "En el desayuno, con la cuchara en el borde del tazón.",
+          "(Doy tres golpecitos suaves debajo de la mesa.)"
+        ]
+      },
+      "AB": {
+        "line": "Sí, lo oigo. Cuando se retira la ola, se oye algo más, como un susurro.",
+        "pose": "lean",
+        "replies": [
+          "Son las piedritas, que se dan la vuelta.",
+          "(Paso la página de un libro.) ¿Se parece a esto?"
+        ]
+      },
+      "BA": {
+        "line": "¡Este tren también va en reversa! ¿Hasta qué estación retrocedemos?",
+        "pose": "surprise",
+        "replies": [
+          "Hasta cuando estábamos haciendo la maleta.",
+          "Un segundo antes de que sonara el timbre."
+        ]
+      },
+      "BB": {
+        "line": "Oye, cuando se fue esa ola de la derecha… ¿no sonó como el cierre de la maleta?",
+        "pose": "listen",
+        "replies": [
+          "¿Qué habrá guardado el mar en la maleta?",
+          "(Subo despacio el cierre de mi chamarra.) ¿Así?"
+        ]
+      },
+      "AAA": {
+        "line": "Cuando la leche llegue al borde, grito «¡Zarpamos!». ¡Sujeta bien el churro!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "¿Por qué levanté los pies?… Me dio la impresión de que iba a subir la marea bajo la mesa.",
+        "pose": "surprise"
+      },
+      "ABA": {
+        "line": "Primero toman el sol de pancita y luego de espaldas. Qué bien las cuida el mar.",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "Sí… No pases otra página todavía. Quiero oír si la ola sigue donde lo dejaste.",
+        "pose": "listen"
+      },
+      "BAA": {
+        "line": "El cable ya está. Los auriculares… ¡Esta vez no los guardes, que sigo aquí dentro!",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "Entonces me adelanto al timbre… ¡Din, don! Ábreme, soy yo.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Arena. Ya verás cuando te quites los zapatos en casa… Uy, se equivocó de sitio.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "¡Eso! La próxima vez que me ponga la chamarra voy a buscar el mar a mi derecha.",
+        "pose": "shy"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Escuta só. A onda bate no barco à direita e eu dou uma batidinha no fone esquerdo.",
+        "pose": "listen",
+        "replies": [
+          "(Dou a terceira batida na mala.)",
+          "(Viro o fone esquerdo pro mar.) Escuta você também."
+        ]
+      },
+      "B": {
+        "line": "Puxa a mala devagar. O barulho das rodinhas nas emendas do piso… parece um trem, né?",
+        "pose": "peek",
+        "replies": [
+          "(Puxo a mala dois ladrilhos pra trás.)",
+          "(Levanto a mala.) Agora só dá pra ouvir as ondas."
+        ]
+      },
+      "AA": {
+        "line": "Três batidas, lá vamos nós! E quando a gente voltar pra casa, vai bater onde?",
+        "pose": "bounce",
+        "replies": [
+          "No café da manhã, com a colher na beirada da tigela.",
+          "(Dou três batidinhas debaixo da mesa.)"
+        ]
+      },
+      "AB": {
+        "line": "Ouvi! Quando a onda volta, dá pra ouvir outro barulhinho por baixo. Um chiado bem de leve…",
+        "pose": "lean",
+        "replies": [
+          "São as pedrinhas virando de lado.",
+          "(Viro a página de um livro.) Parece com isso?"
+        ]
+      },
+      "BA": {
+        "line": "Esse trem até dá ré! Pra que estação a gente volta?",
+        "pose": "surprise",
+        "replies": [
+          "Pra hora em que a gente tava arrumando a mala.",
+          "Um segundo antes de a campainha tocar."
+        ]
+      },
+      "BB": {
+        "line": "Ué, essa onda voltando do lado direito… não parece o zíper da mala?",
+        "pose": "listen",
+        "replies": [
+          "E o que o mar guardou na mala?",
+          "(Fecho devagar o zíper da jaqueta.) Assim?"
+        ]
+      },
+      "AAA": {
+        "line": "Quando o mingau chegar na borda, eu grito “vamos zarpar”! Segura firme o pãozinho!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Por que eu levantei os pés?… Tô achando que a maré vai subir debaixo da mesa.",
+        "pose": "surprise"
+      },
+      "ABA": {
+        "line": "Um pouco de sol na barriga, um pouco nas costas… O mar cuida bem delas, hein?",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "Parece… Espera um pouquinho pra virar a próxima. Quero ver se a onda entra no ritmo.",
+        "pose": "listen"
+      },
+      "BAA": {
+        "line": "Cabo na mala. Os fones… Não guarda dessa vez, eu ainda tô aqui dentro!",
+        "pose": "peek"
+      },
+      "BAB": {
+        "line": "Então eu chego antes da campainha… Dim-dom! Abre aqui, sou eu!",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Areia! É só tirar o sapato quando chegar em casa… Ué, guardou no lugar errado?",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "Isso! Da próxima vez que eu vestir uma jaqueta, vou procurar o mar à minha direita.",
+        "pose": "shy"
+      }
+    }
+  }
+}

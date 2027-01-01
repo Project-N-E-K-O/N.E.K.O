@@ -173,19 +173,38 @@ const theaterPresentationSchema = z.object({
 //
 // option.choice 是后端 wire-format 标识符（accept/decline/later 之类），点击
 // 时回传给 onChoiceSelect；UI 显示用 option.label。
+const storyNodeSchema = z.enum(['root', 'A', 'B', 'AA', 'AB', 'BA', 'BB']);
+const storyTurnSchema = z.number().int().positive().optional();
+
 const choiceOptionSchema = z.object({
   choice: z.string().min(1),  // wire id (accept/decline/later/...)
   label: z.string().min(1),   // 显示文本
+  sessionId: z.string().min(1).optional(),
+  storyNode: storyNodeSchema.optional(),
+  storyTurn: storyTurnSchema,
 });
 
 const choicePromptSourceSchema = z.enum(['galgame', 'mini_game_invite', 'new_user_icebreaker']);
 
 const choicePromptSchema = z.object({
   source: choicePromptSourceSchema,
-  options: z.array(choiceOptionSchema).min(1),
+  day1SeatHint: z.enum(['seat', 'reply', 'hide']).optional(),
+  seatStage: z.enum(['question', 'waiting']).optional(),
+  story: z.object({
+    day: z.number().int().min(1).max(15),
+    node: storyNodeSchema,
+    line: z.string().max(2048),
+    mode: z.enum(['open', 'one', 'fold']),
+    ending: z.boolean().optional(),
+    turn: storyTurnSchema,
+  }).optional(),
+  options: z.array(choiceOptionSchema),
   sessionId: z.string().optional(),
   gameType: z.string().optional(),
-}).nullable();
+}).refine(prompt => prompt.story?.ending
+  ? prompt.source === 'new_user_icebreaker' && prompt.sessionId?.startsWith('icebreaker-yui15-') &&
+    prompt.seatStage === 'waiting' && !!prompt.story.line.trim() && prompt.options.length === 0
+  : prompt.options.length > 0).nullable();
 
 // 串门工具条（compact 输入框上方）：宿主给状态文字与按钮，点按钮回传 id；不含任何业务逻辑
 const visitBarActionSchema = z.object({
@@ -429,6 +448,10 @@ export const composerSubmitSchema = z.object({
   text: z.string(),
   requestId: z.string().optional(),
   submitMethod: z.enum(['enter', 'button']).optional(),
+  sessionId: z.string().min(1).optional(),
+  storyNode: storyNodeSchema.optional(),
+  storyTurn: storyTurnSchema,
+  storyEnding: z.boolean().optional(),
 });
 
 export const chatWindowPropsSchema = z.object({

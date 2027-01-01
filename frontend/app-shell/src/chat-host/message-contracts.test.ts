@@ -6,6 +6,7 @@ import { getChatHostContext, requireBinding } from './context';
 import type { ChatHostBindings } from './context';
 import type { BubbleWait, HostMessage, HostState, TurnLifecycle } from './host-contracts';
 import { initMessageBundleActionsAndPrompts } from './message-bundle-actions-and-prompts';
+import { initMinimizeAndIdleDock } from './minimize-and-idle-dock';
 import type { CaptionInput, HostChatStore, HostEventMap, RenderHint } from './message-contracts';
 
 function installHost() {
@@ -17,6 +18,71 @@ function installHost() {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('15-day guide startup lock', () => {
+    function prepare() {
+        const page = {
+            addEventListener: vi.fn(),
+            appState: { lanlan_name: 'A', isSwitchingCatgirl: false },
+            NekoYui15Schedule: { active: true },
+        };
+        vi.stubGlobal('window', page);
+        initBootstrapStateAndGeometry();
+        initMessageBundleActionsAndPrompts(page);
+        initMinimizeAndIdleDock(page);
+        const host = getChatHostContext(page);
+        const state = requireBinding(host, 'state');
+        const overlay = { hidden: false } as HTMLElement;
+        host.getOverlay = () => overlay;
+        host.getCurrentChatSurfaceMode = () => state.chatSurfaceMode;
+        host.renderWindow = vi.fn();
+        host.ensureViewProps = () => state.viewProps || {};
+        host.setGalgameModeTemporarilyDisabled = vi.fn();
+        state.chatSurfaceMode = 'compact';
+        state.compactChatState = 'input';
+        const setLocked = requireBinding(host, 'setHomeTutorialInteractionLocked');
+        const lock = () => setLocked(true, 'tutorial-pending');
+        const unlock = () => setLocked(false, 'tutorial-pending-cleared');
+        return { page, host, overlay, state, lock, unlock };
+    }
+
+    it('restores only an existing input, preserving ordinary options', () => {
+        const { host, state, lock, unlock } = prepare();
+        lock();
+        expect(state.compactChatState).toBe('default');
+        expect(state.homeTutorialInteractionLocked).toBe(true);
+        unlock();
+        expect(state.compactChatState).toBe('input');
+        expect(state.viewProps?.compactChatState).toBe('input');
+        expect(host.homeTutorialCompactChatStateSnapshot).toBeNull();
+        expect(host.setGalgameModeTemporarilyDisabled).not.toHaveBeenCalled();
+    });
+
+    it.each(['initial', 'closed', 'switched', 'switching', 'minimized', 'theater'] as const)(
+        'does not expand an unavailable input (%s)', (mode) => {
+            const { page, state, host, overlay, lock, unlock } = prepare();
+            if (mode === 'initial') state.compactChatState = 'default';
+            lock();
+            if (mode === 'closed') overlay.hidden = true;
+            if (mode === 'switched') page.appState.lanlan_name = 'B';
+            if (mode === 'switching') page.appState.isSwitchingCatgirl = true;
+            if (mode === 'minimized') state.chatSurfaceMode = 'minimized';
+            if (mode === 'theater') state.viewProps = { theaterPresentation: { active: true } };
+            unlock();
+            expect(state.compactChatState).toBe('default');
+            expect(host.homeTutorialCompactChatStateSnapshot).toBeNull();
+        },
+    );
+
+    it('keeps legacy startup locks unchanged', () => {
+        const { page, host, state, lock, unlock } = prepare();
+        page.NekoYui15Schedule.active = false;
+        lock();
+        unlock();
+        expect(state.compactChatState).toBe('default');
+        expect(host.setGalgameModeTemporarilyDisabled).toHaveBeenCalledTimes(2);
+    });
+});
 
 describe('chat host message bindings', () => {
     it('declares the message store, lifecycle and allowed render operations', () => {

@@ -88,6 +88,17 @@ async def test_explicit_output_receives_reply_and_end_without_using_desktop(make
     assert queued[-1]["data"] == "turn end"
 
 
+async def test_background_reply_presentation_hint_is_desktop_only(make_manager):
+    port = RecordingOutput()
+    manager = make_manager(port)
+    assert await manager.send_character_response(
+        "hello", is_first_chunk=True, expected_speech_id=manager.current_speech_id,
+    )
+    original = manager.sync_message_queue.get_nowait()["data"]
+    assert "assistant_initiated" not in original
+    assert port.frames[0][1] == original
+
+
 async def test_output_failure_never_falls_back_to_desktop_or_loses_sync_record(make_manager):
     for port in (RecordingOutput(result=False), RecordingOutput(error=RuntimeError("private payload"))):
         manager = make_manager(port)

@@ -1,0 +1,77 @@
+{
+  "title": "Uma palavra faz diferença",
+  "intro": "Corrija uma mensagem de treino e escolha se quer tirar uma foto com o avatar do seu perfil. Não precisa de câmera.",
+  "outro": "Para corrigir uma mensagem depois, abra as conversas recentes no navegador de memórias. Salvar altera a memória real sem reenviar a mensagem.",
+  "steps": {
+    "text": [
+      "Leia a mensagem de treino",
+      "Tira uma foto minha!"
+    ],
+    "quick": [
+      "Abra as configurações ao lado da personagem",
+      "Procure “Memória”."
+    ],
+    "memory": [
+      "Escolha “Memória”",
+      "Só o treino será aberto. Suas conversas não serão carregadas."
+    ],
+    "recent": [
+      "Escolha “Conversas recentes”",
+      "Só há uma mensagem de exemplo aqui."
+    ],
+    "edit": [
+      "Troque por “Tira uma foto comigo!”",
+      "Use o lápis, mude o texto e escolha “Pronto” e depois “Salvar”. Só vale para este treino."
+    ],
+    "compare": [
+      "Outra ideia de foto",
+      "Troque “Tira uma foto minha!” por “Tira uma foto comigo!” para vocês saírem juntos na foto. Nenhuma alteração foi salva."
+    ],
+    "choice": [
+      "Uma foto com o avatar do seu perfil?",
+      "Ao escolher uma pose, você carrega o avatar atual. A foto é feita neste aparelho. Se quiser, pode pular."
+    ],
+    "noAvatar": [
+      "A foto fica para depois",
+      "Não foi possível carregar seu avatar. Você pode escolher um em Meu perfil."
+    ],
+    "count": [
+      "Tudo pronto?",
+      "Depois da contagem, o avatar e a personagem ficam na mesma foto."
+    ],
+    "photo": [
+      "Quer uma cópia?",
+      "Você pode baixar um PNG. Ao sair do treino, a foto não fica guardada aqui."
+    ],
+    "noSave": [
+      "Não foi possível baixar a foto",
+      "Tente de novo mais tarde."
+    ]
+  },
+  "labels": {
+    "before": "Tira uma foto minha!",
+    "after": "Tira uma foto comigo!",
+    "heart": "Faz um coração pra mim?",
+    "fierce": "Faz a sua cara mais assustadora!",
+    "skip": "Pular foto",
+    "shoot": "Iniciar contagem",
+    "save": "Baixar foto",
+    "done": "Não salvar",
+    "captionA": "Um pra você. E o resto também.",
+    "captionB": "Era pra gente fazer cara de mau. Por que a gente tá rindo de novo?",
+    "download": "Foto com Lin Youyi.png"
+  },
+  "editor": {
+    "recentEditLine": "Editar",
+    "recentEditDone": "Pronto",
+    "me": "Eu:",
+    "recentDiscard": "Descartar",
+    "tabRecent": "Conversas recentes",
+    "cancel": "Cancelar",
+    "save": "Salvar",
+    "doubleClickToEditBubble": "Clique duas vezes para editar esta mensagem",
+    "recentEditLineAria": "Editar a mensagem {{position}} de {{speaker}}",
+    "recentChanged": "Editado",
+    "recentChanges": "Alterações não salvas: {{count}}"
+  }
+}

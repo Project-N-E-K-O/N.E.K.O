@@ -1,0 +1,1330 @@
+{
+  "zh-CN": {
+    "photo": {
+      "A": {
+        "line": "我没动！左下角那条，是它自己游到我嘴边的。",
+        "pose": "surprise",
+        "replies": [
+          "那你闭上嘴，让它过去。",
+          "（把这条鱼改画成小鱼饼干）"
+        ]
+      },
+      "B": {
+        "line": "一只爪子占一个角……像不像有只猫趴在相框上？",
+        "pose": "peek",
+        "replies": [
+          "（给它添个圆滚滚的大肚皮）",
+          "它扒着边呢！快掉下去啦！"
+        ]
+      },
+      "AA": {
+        "line": "过去了。诶，它还回过头，冲我吐了个泡泡。",
+        "pose": "lean",
+        "replies": [
+          "（在泡泡里写了个「馋」）",
+          "它说，谢谢你放它过去。"
+        ]
+      },
+      "AB": {
+        "line": "饼干啊！那……尾巴尖儿能让我咬一小口吗？",
+        "pose": "ask",
+        "replies": [
+          "行，给我留个鱼头。",
+          "不行，这块是我的。"
+        ]
+      },
+      "BA": {
+        "line": "肚皮再圆一点儿，就把咱俩全挡住啦。",
+        "pose": "bounce",
+        "replies": [
+          "（在猫肚皮上画一扇小窗）",
+          "那就让它当主角吧。"
+        ]
+      },
+      "BB": {
+        "line": "托住了！我两只手都托着呢，你快想想办法。",
+        "pose": "surprise",
+        "replies": [
+          "（画一朵云，垫在它屁股底下）",
+          "（把相框倒过来）这下站稳了。"
+        ]
+      },
+      "AAA": {
+        "line": "我一口咬破泡泡……好啦，没证据了！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "不客气。下次路过我这儿……游快点儿。",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "等一下，咱们先说好，鱼头算到哪儿？",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "好，我去右下角。哎呀，那条鱼已经把尾巴藏起来了。",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "咱俩能挤进去。那个……我的耳朵能伸到窗外吗？",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "那我给它配猫叫。肚子咕噜咕噜那段，归你。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "它在云上踩奶呢。诶，底下怎么开始下雨了？",
+        "pose": "peek"
+      },
+      "BBB": {
+        "line": "猫倒是站稳了。你看，咱俩倒挂着呢！",
+        "pose": "giggle"
+      }
+    },
+    "declined": {
+      "A": {
+        "line": "欢迎光临！今天的口味，你现编，我现挖。",
+        "pose": "bounce",
+        "replies": [
+          "来一球刚放假的味道！",
+          "（压低声音）来一球秘密味的。"
+        ]
+      },
+      "B": {
+        "line": "好，谁先说话谁就……哎？我输了。",
+        "pose": "surprise",
+        "replies": [
+          "刚才那句不算，咱们重来。",
+          "输的人要学对方发呆的样子。"
+        ]
+      },
+      "AA": {
+        "line": "刚放假……哎呀，没挖着！它自己蹦出冰柜了！",
+        "pose": "surprise",
+        "replies": [
+          "（举起甜筒，稳稳接住）",
+          "让它跑吧，它也放假了。"
+        ]
+      },
+      "AB": {
+        "line": "秘密味的呀……你凑近点，我得小声挖。",
+        "pose": "lean",
+        "replies": [
+          "（把耳朵贴在冰柜门上）",
+          "那我也得小声吃。"
+        ]
+      },
+      "BA": {
+        "line": "等一下，先说好，尾巴动了算不算说话？",
+        "pose": "peek",
+        "replies": [
+          "算，它刚才都说了三句了。",
+          "（伸出小指，跟着尾巴晃）"
+        ]
+      },
+      "BB": {
+        "line": "好，你先发呆，我跟着学。……我怎么还紧张了？",
+        "pose": "listen",
+        "replies": [
+          "（慢慢闭上眼睛，假装睡着了）",
+          "（突然鼓起一边脸颊）"
+        ]
+      },
+      "AAA": {
+        "line": "接得好！你拿稳了，它还想再放一次假。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "那我也打烊啦！围裙一摘，我就跟你走。",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "听见没？冰柜一直在嗡嗡响，给咱俩打掩护呢。",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "糟了，先别咬甜筒。它最爱告密了。",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "三句？我只听懂最后一句。它想坐咱俩中间。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "那咱俩发呆，让你的小指跟我的尾巴聊。",
+        "pose": "nod"
+      },
+      "BBA": {
+        "line": "我就学你闭了会儿眼……怎么真有点困了。",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "就鼓一边呀？我这边一鼓，另一边也跟着鼓了！",
+        "pose": "giggle"
+      }
+    }
+  },
+  "zh-TW": {
+    "photo": {
+      "A": {
+        "line": "我又沒動！左下角那條，是牠自己游到我嘴邊的耶。",
+        "pose": "surprise",
+        "replies": [
+          "那妳把嘴巴閉起來，讓牠過。",
+          "（把這條魚改畫成小魚餅乾）"
+        ]
+      },
+      "B": {
+        "line": "一隻腳占一個角……像不像有隻貓趴在相框上？",
+        "pose": "peek",
+        "replies": [
+          "（幫牠加個圓滾滾的大肚子）",
+          "牠在抓相框的邊啦！快掉下去了！"
+        ]
+      },
+      "AA": {
+        "line": "游過去了。欸，牠還回頭對我吐了個泡泡。",
+        "pose": "lean",
+        "replies": [
+          "（在泡泡裡寫上「嘴饞」）",
+          "牠說，謝謝妳放牠過去。"
+        ]
+      },
+      "AB": {
+        "line": "餅乾喔！那……尾巴尖尖可以讓我咬一小口嗎？",
+        "pose": "ask",
+        "replies": [
+          "好啊，魚頭留給我。",
+          "不行，這塊是我的。"
+        ]
+      },
+      "BA": {
+        "line": "肚子再圓一點，就把我們兩個都擋住囉。",
+        "pose": "bounce",
+        "replies": [
+          "（在貓咪肚子上畫一扇小窗）",
+          "那就讓牠當主角吧。"
+        ]
+      },
+      "BB": {
+        "line": "接住了！我兩隻手都撐著耶，快幫我想想辦法。",
+        "pose": "surprise",
+        "replies": [
+          "（畫一朵雲，墊在牠屁股下面）",
+          "（把相框倒過來）這下站穩了。"
+        ]
+      },
+      "AAA": {
+        "line": "我一口把泡泡咬破……好啦，沒證據了！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "不客氣。下次經過我這裡……游快一點喔。",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "等一下，先講好，魚頭算到哪裡？",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "好，我去右下角。哎呀，那條魚已經把尾巴藏起來了。",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "我們兩個擠得進去。那個……我的耳朵可以伸出窗外嗎？",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "那我負責配貓叫。肚子咕嚕咕嚕那段，換你配。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "牠在雲上踩奶耶。欸，下面怎麼開始下雨了？",
+        "pose": "peek"
+      },
+      "BBB": {
+        "line": "貓是站穩了啦。你看，換我們兩個倒吊了！",
+        "pose": "giggle"
+      }
+    },
+    "declined": {
+      "A": {
+        "line": "歡迎光臨！今天的口味你現編，我現挖。",
+        "pose": "bounce",
+        "replies": [
+          "我要一球剛放假的味道！",
+          "（壓低聲音）來一球祕密口味的。"
+        ]
+      },
+      "B": {
+        "line": "好，誰先講話誰就……咦？我輸了。",
+        "pose": "surprise",
+        "replies": [
+          "剛才那句不算，重來一次。",
+          "輸的人要學對方發呆的樣子。"
+        ]
+      },
+      "AA": {
+        "line": "剛放假……哎呀，沒挖到！它自己跳出冰櫃了！",
+        "pose": "surprise",
+        "replies": [
+          "（舉起甜筒，穩穩接住）",
+          "讓它跑吧，它也放假了。"
+        ]
+      },
+      "AB": {
+        "line": "祕密口味喔……你靠近一點，我得小聲挖。",
+        "pose": "lean",
+        "replies": [
+          "（把耳朵貼在冰櫃門上）",
+          "那我也要小聲吃。"
+        ]
+      },
+      "BA": {
+        "line": "等一下，先講好，尾巴動了算不算講話？",
+        "pose": "peek",
+        "replies": [
+          "算啊，它剛剛都講三句了。",
+          "（伸出小指，跟著尾巴一起晃）"
+        ]
+      },
+      "BB": {
+        "line": "好，你先發呆，我學你。……怎麼連發呆都會緊張啊？",
+        "pose": "listen",
+        "replies": [
+          "（慢慢閉上眼睛，假裝睡著了）",
+          "（突然鼓起一邊臉頰）"
+        ]
+      },
+      "AAA": {
+        "line": "接得好！你拿穩喔，它還想再放一次假。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "那我也打烊囉！圍裙一脫，我就跟你走。",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "有聽到嗎？冰櫃一直嗡嗡響，在幫我們打掩護耶。",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "糟糕，先別咬甜筒。它最愛打小報告了。",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "三句？我只聽懂最後一句。它想坐我們兩個中間。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "那我們發呆，讓你的小指跟我的尾巴聊天。",
+        "pose": "nod"
+      },
+      "BBA": {
+        "line": "我才跟著你閉一下眼睛……怎麼真的有點想睡了。",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "只鼓一邊喔？我這邊一鼓，另一邊也跟著鼓起來了啦！",
+        "pose": "giggle"
+      }
+    }
+  },
+  "en": {
+    "photo": {
+      "A": {
+        "line": "I didn’t move! That fish in the bottom left swam right up to my mouth.",
+        "pose": "surprise",
+        "replies": [
+          "Close your mouth, then. Let it swim past.",
+          "(I redraw the fish as a fish-shaped cracker.)"
+        ]
+      },
+      "B": {
+        "line": "One paw on each corner… Doesn’t it look like there’s a cat sprawled across the frame?",
+        "pose": "peek",
+        "replies": [
+          "(I draw it a big round belly.)",
+          "It’s hanging on by its claws! It’s gonna fall!"
+        ]
+      },
+      "AA": {
+        "line": "There it goes. Hey, it turned around and blew a bubble at me.",
+        "pose": "lean",
+        "replies": [
+          "(I write “Hungry?” inside the bubble.)",
+          "It says thanks for letting it through."
+        ]
+      },
+      "AB": {
+        "line": "A cracker! Could I have one tiny nibble off the tip of its tail?",
+        "pose": "ask",
+        "replies": [
+          "Sure. Save me the head.",
+          "Nope. That one’s mine."
+        ]
+      },
+      "BA": {
+        "line": "Any rounder and that belly’s gonna cover both our faces.",
+        "pose": "bounce",
+        "replies": [
+          "(I draw a little window in the cat’s belly.)",
+          "Let’s make the cat the star, then."
+        ]
+      },
+      "BB": {
+        "line": "Got it! I’ve got both hands under it. Quick, think of something!",
+        "pose": "surprise",
+        "replies": [
+          "(I draw a cloud under its butt.)",
+          "(I turn the frame upside down.) There. Back on its feet."
+        ]
+      },
+      "AAA": {
+        "line": "One bite and the bubble’s gone. No evidence!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "You’re welcome. Next time you swim past my mouth… swim faster.",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "Hang on, let’s agree on one thing first. How much of the fish counts as the head?",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Fine, I’ll try the bottom right. Oh, that one’s already tucked its tail away.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "We can both squeeze in. Um… can my ears stick out the window?",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "I’ll do the meowing. You’re in charge of the tummy rumbles.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "It’s kneading the cloud with its paws! Hey, why’s it starting to rain down here?",
+        "pose": "peek"
+      },
+      "BBB": {
+        "line": "The cat’s back on its feet, all right. Look at us hanging upside down!",
+        "pose": "giggle"
+      }
+    },
+    "declined": {
+      "A": {
+        "line": "Welcome to my ice cream shop! You make up a flavor, I’ll scoop it.",
+        "pose": "bounce",
+        "replies": [
+          "One scoop of First Day of Vacation, please!",
+          "(Lowering my voice) One scoop of Secret, please."
+        ]
+      },
+      "B": {
+        "line": "Okay, first one to talk has to… Oh. I lost.",
+        "pose": "surprise",
+        "replies": [
+          "That one didn’t count. Let’s start over.",
+          "Whoever loses has to copy the other person’s daydreaming face."
+        ]
+      },
+      "AA": {
+        "line": "First Day of Vacation… Whoa, missed it! It just bounced right out of the freezer!",
+        "pose": "surprise",
+        "replies": [
+          "(I hold up my cone and catch it.)",
+          "Let it go. It’s on vacation, too."
+        ]
+      },
+      "AB": {
+        "line": "Secret, huh? Come closer. I’ll have to scoop very quietly.",
+        "pose": "lean",
+        "replies": [
+          "(I press an ear to the freezer door.)",
+          "Guess I’d better eat it quietly, too."
+        ]
+      },
+      "BA": {
+        "line": "Wait, let’s settle this first. Does it count as talking if my tail moves?",
+        "pose": "peek",
+        "replies": [
+          "Yep. That’s three sentences already.",
+          "(I wiggle my pinky in time with her tail.)"
+        ]
+      },
+      "BB": {
+        "line": "Okay, you daydream. I’ll copy you. …Why am I nervous?",
+        "pose": "listen",
+        "replies": [
+          "(I slowly close my eyes and pretend to fall asleep.)",
+          "(I suddenly puff out one cheek.)"
+        ]
+      },
+      "AAA": {
+        "line": "Nice catch! Hang on tight. I think it’s planning another getaway.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Then I’m closing up shop! Let me get this apron off and I’m coming with you.",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "Hear that hum? The freezer’s covering for us.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Uh-oh. Don’t bite the cone just yet. That crunch’ll give us away.",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "Three? I only got the last one. It wants to sit between us.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "We can daydream. Let your pinky and my tail do the talking.",
+        "pose": "nod"
+      },
+      "BBA": {
+        "line": "I only closed my eyes to copy you… Now I’m actually getting sleepy.",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "Just one cheek? Every time I puff this one out, the other one goes too!",
+        "pose": "giggle"
+      }
+    }
+  },
+  "ja": {
+    "photo": {
+      "A": {
+        "line": "私、動いてないよ！左下の子が自分から口元まで泳いできたんだもん。",
+        "pose": "surprise",
+        "replies": [
+          "じゃ、口閉じて通してあげて。",
+          "（その魚をお魚ビスケットに描き変える）"
+        ]
+      },
+      "B": {
+        "line": "四隅にひとつずつ……猫がフレームにぺたっと張りついてるみたい！",
+        "pose": "peek",
+        "replies": [
+          "（まんまるで大きなおなかを描き足す）",
+          "ふちにしがみついてるよ！落ちちゃう！"
+        ]
+      },
+      "AA": {
+        "line": "通ったよ。あ、振り向いて私にぷくって泡ひとつ吐いた。",
+        "pose": "lean",
+        "replies": [
+          "（泡の中に「食いしんぼ」と書く）",
+          "通してくれてありがとう、だって。"
+        ]
+      },
+      "AB": {
+        "line": "ビスケット！じゃあ……しっぽの先だけ、ちょっとかじっていい？",
+        "pose": "ask",
+        "replies": [
+          "いいよ。頭は残しといてね。",
+          "ダメ。これはこっちのぶん。"
+        ]
+      },
+      "BA": {
+        "line": "もうちょっとおなかが丸くなったら、ふたりともすっぽり隠れちゃうよ。",
+        "pose": "bounce",
+        "replies": [
+          "（猫のおなかに小さな窓を描く）",
+          "じゃ、この子が主役だね。"
+        ]
+      },
+      "BB": {
+        "line": "支えたよ！私、両手ふさがってるから、早く何か考えて！",
+        "pose": "surprise",
+        "replies": [
+          "（おしりの下に、ふわっと雲を描く）",
+          "（フレームを逆さにする）ほら、立てた。"
+        ]
+      },
+      "AAA": {
+        "line": "ふふん、泡ごとぱくっ！……はい、証拠は消えました！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "どういたしまして。今度ここを通るときは……速く泳いでね。",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "待って、先に決めとこ。どこまでが頭？",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "はーい、じゃあ右下の子にしよ。あっ、もうしっぽ隠してる！",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "ふたりで詰めれば入れそう。あの、耳だけ窓から出してもいい？",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "じゃ、鳴き声は私がやるね。おなかのゴロゴロはお願い！",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "雲の上でふみふみしてる。あれ？下で雨、降ってきたよ？",
+        "pose": "peek"
+      },
+      "BBB": {
+        "line": "猫はちゃんと立てたね。見て、私たちが逆さま！",
+        "pose": "giggle"
+      }
+    },
+    "declined": {
+      "A": {
+        "line": "いらっしゃいませ！今日は思いついた味、なんでもその場ですくいますよー！",
+        "pose": "bounce",
+        "replies": [
+          "休みに入った瞬間の味、ひとつ！",
+          "（声をひそめて）秘密味、ひとつ。"
+        ]
+      },
+      "B": {
+        "line": "いいよ。先にしゃべったほうが……あれ？私の負けだ。",
+        "pose": "surprise",
+        "replies": [
+          "今のはノーカン。もう一回。",
+          "負けた人は、相手のぼーっとしてる顔をまねること。"
+        ]
+      },
+      "AA": {
+        "line": "お休みに入った瞬間の……あっ、すくえなかった！自分で冷凍庫から飛び出しちゃった！",
+        "pose": "surprise",
+        "replies": [
+          "（コーンを掲げて、見事にキャッチ）",
+          "行かせてあげようよ。あの子もお休みだし。"
+        ]
+      },
+      "AB": {
+        "line": "秘密味かあ……もっとこっち来て。音を立てないようにすくうね。",
+        "pose": "lean",
+        "replies": [
+          "（冷凍庫の扉に耳を当てる）",
+          "じゃ、食べるときもこっそりね。"
+        ]
+      },
+      "BA": {
+        "line": "待って、先に聞いとくね。しっぽが動いたら、しゃべったことになる？",
+        "pose": "peek",
+        "replies": [
+          "うん。さっきからもう三言しゃべってるよ。",
+          "（小指を伸ばして、しっぽと一緒にゆらゆら）"
+        ]
+      },
+      "BB": {
+        "line": "わかった。じゃ、まねするね。ぼーっとするだけで、なんでこんなに緊張するの？",
+        "pose": "listen",
+        "replies": [
+          "（ゆっくり目を閉じて、寝たふりをする）",
+          "（急に片方のほっぺを膨らませる）"
+        ]
+      },
+      "AAA": {
+        "line": "ナイスキャッチ！しっかり持っててね。もう一回お休みにしたいみたい。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "じゃ、私も店じまい！エプロン外したら、一緒に行こっ。",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "聞こえる？冷凍庫がずーっと、ぶーんって。ふたりの秘密、守ってくれてるんだ。",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "あ、まだコーンはかじっちゃダメ！あの子、すぐバラすから。",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "三言も？私、最後のしかわかんなかった。ふたりの間に座りたいんだって。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "じゃ、小指としっぽにおしゃべりしてもらって、私たちはぼーっとしよっか。",
+        "pose": "nod"
+      },
+      "BBA": {
+        "line": "まねしてちょっと目を閉じただけなのに……ほんとに眠くなってきちゃった。",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "片っぽだけ？私、こっちを膨らませたら、反対も膨らんじゃうよ！",
+        "pose": "giggle"
+      }
+    }
+  },
+  "ko": {
+    "photo": {
+      "A": {
+        "line": "난 꼼짝도 안 했어! 왼쪽 아래 물고기가 내 입까지 헤엄쳐 온 거야.",
+        "pose": "surprise",
+        "replies": [
+          "그럼 입 다물고 지나가게 해 줘.",
+          "(그 물고기를 물고기 모양 과자로 바꿔 그린다)"
+        ]
+      },
+      "B": {
+        "line": "한 귀퉁이에 발 하나씩… 꼭 고양이가 액자 위에 엎드린 것 같지?",
+        "pose": "peek",
+        "replies": [
+          "(동글동글한 배를 크게 그려 준다)",
+          "가장자리에 매달렸어! 곧 떨어지겠는데!"
+        ]
+      },
+      "AA": {
+        "line": "지나갔다. 어? 뒤돌아보더니 나한테 거품을 뽀글 뱉고 갔어.",
+        "pose": "lean",
+        "replies": [
+          "(거품 안에 ‘먹보’라고 쓴다)",
+          "지나가게 해 줘서 고맙대."
+        ]
+      },
+      "AB": {
+        "line": "과자였어? 그럼… 꼬리 끝만 살짝 깨물어도 돼?",
+        "pose": "ask",
+        "replies": [
+          "응, 머리는 나 먹게 남겨 줘.",
+          "안 돼, 이건 내 거야."
+        ]
+      },
+      "BA": {
+        "line": "배가 조금만 더 동그래지면 우리 둘 다 가려지겠어.",
+        "pose": "bounce",
+        "replies": [
+          "(고양이 배에 작은 창문을 그린다)",
+          "그럼 이번엔 고양이가 주연이야."
+        ]
+      },
+      "BB": {
+        "line": "받쳤어! 나 지금 두 손 다 쓰고 있어. 얼른 어떻게 좀 해 봐!",
+        "pose": "surprise",
+        "replies": [
+          "(엉덩이 밑에 구름 한 송이를 그려 준다)",
+          "(액자를 뒤집는다) 이제 발 딛고 서면 돼."
+        ]
+      },
+      "AAA": {
+        "line": "거품을 한입에 톡 터뜨리면… 됐다, 증거 없어!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "천만에. 다음에 내 앞을 지나갈 땐… 좀 빨리 헤엄쳐 가.",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "잠깐, 우리 미리 정하자. 어디까지가 머리야?",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "알았어. 난 오른쪽 아래로 갈게. 어휴, 쟨 벌써 꼬리를 숨겼네.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "우리 둘이 딱 들어가겠다. 저기… 귀는 창밖으로 좀 내밀어도 돼?",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "그럼 내가 야옹 소리 낼게. 뱃속에서 꼬르륵하는 건 네 몫이야.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "구름 위에서 꾹꾹이하네. 어? 밑에 왜 비가 오지?",
+        "pose": "peek"
+      },
+      "BBB": {
+        "line": "고양이는 잘 서 있네. 근데 봐, 우린 거꾸로 매달렸어!",
+        "pose": "giggle"
+      }
+    },
+    "declined": {
+      "A": {
+        "line": "어서 오세요! 무슨 맛이든 지금 지어내면 바로 퍼 드려요.",
+        "pose": "bounce",
+        "replies": [
+          "막 방학한 맛 한 스쿱이요!",
+          "(목소리를 낮춘다) 비밀 맛 한 스쿱 주세요."
+        ]
+      },
+      "B": {
+        "line": "좋아, 먼저 말하는 사람이… 어? 나 졌네.",
+        "pose": "surprise",
+        "replies": [
+          "방금 건 빼고 다시 하자.",
+          "진 사람이 상대방 멍 때리는 거 따라 하기야."
+        ]
+      },
+      "AA": {
+        "line": "막 방학한 맛… 앗, 놓쳤어! 혼자 냉동고에서 튀어나갔어!",
+        "pose": "surprise",
+        "replies": [
+          "(콘을 들어 올려 사뿐히 받아 낸다)",
+          "가게 둬. 쟤도 방학이잖아."
+        ]
+      },
+      "AB": {
+        "line": "비밀 맛이라… 좀 가까이 와 봐. 소리 안 나게 퍼야 돼.",
+        "pose": "lean",
+        "replies": [
+          "(냉동고 문에 귀를 갖다 댄다)",
+          "그럼 나도 조용히 먹어야겠다."
+        ]
+      },
+      "BA": {
+        "line": "잠깐, 하나만 정하자. 꼬리 움직여도 말한 걸로 쳐?",
+        "pose": "peek",
+        "replies": [
+          "응. 방금 벌써 세 마디나 했잖아.",
+          "(새끼손가락을 펴고 꼬리 따라 흔든다)"
+        ]
+      },
+      "BB": {
+        "line": "좋아, 이번엔 내가 따라 할게. 멍 때리는데 왜 이렇게 떨리지?",
+        "pose": "listen",
+        "replies": [
+          "(천천히 눈을 감고 잠든 척한다)",
+          "(갑자기 한쪽 볼에 바람을 넣는다)"
+        ]
+      },
+      "AAA": {
+        "line": "잘 받았어! 꼭 잡아. 쟤 한 번 더 방학하려고 해.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "그럼 나도 오늘 장사 끝! 앞치마만 벗고 너랑 같이 갈래.",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "들려? 냉동고가 우웅 소리로 우리 비밀을 가려 주고 있어.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "앗, 아직 콘은 깨물지 마. 걔가 제일 입이 싸거든.",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "세 마디나? 난 마지막 말만 알아들었어. 우리 사이에 앉고 싶대.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "우린 멍 때리고, 네 새끼손가락이랑 내 꼬리랑 얘기하게 두자.",
+        "pose": "nod"
+      },
+      "BBA": {
+        "line": "눈 감는 것만 따라 했는데… 왜 진짜 졸리지?",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "한쪽만? 난 이쪽에 바람 넣으니까 저쪽까지 빵빵해졌어!",
+        "pose": "giggle"
+      }
+    }
+  },
+  "ru": {
+    "photo": {
+      "A": {
+        "line": "Я с места не сдвинулась! Это рыбка из левого нижнего угла сама ко мне в рот плывёт.",
+        "pose": "surprise",
+        "replies": [
+          "Тогда закрой рот и дай ей проплыть.",
+          "(Превращаю рыбку на рисунке в печенье-рыбку.)"
+        ]
+      },
+      "B": {
+        "line": "По лапке в каждом углу… Похоже, будто на рамке разлеглась кошка, да?",
+        "pose": "peek",
+        "replies": [
+          "(Дорисовываю ей круглый-прекруглый живот.)",
+          "Она же за край цепляется! Сейчас свалится!"
+        ]
+      },
+      "AA": {
+        "line": "Проплыла. Ой, ещё и обернулась да пустила в меня пузырёк!",
+        "pose": "lean",
+        "replies": [
+          "(Пишу в пузырьке «Обжора!»)",
+          "Она говорит спасибо за то, что ты её пропустила."
+        ]
+      },
+      "AB": {
+        "line": "А, это печенье! Тогда… можно я хоть кончик хвостика откушу?",
+        "pose": "ask",
+        "replies": [
+          "Ладно, только голову мне оставь.",
+          "Нет уж, эта рыбка моя."
+        ]
+      },
+      "BA": {
+        "line": "Ещё чуть-чуть круглее, и за этим животом нас с тобой не видно будет!",
+        "pose": "bounce",
+        "replies": [
+          "(Рисую у кошки на животе окошко.)",
+          "Пусть тогда она и будет в главной роли."
+        ]
+      },
+      "BB": {
+        "line": "Поймала! Я её обеими руками держу. Придумай что-нибудь, скорее!",
+        "pose": "surprise",
+        "replies": [
+          "(Рисую у неё под попой облачко.)",
+          "(Переворачиваю рамку.) Теперь крепко стоит."
+        ]
+      },
+      "AAA": {
+        "line": "Сейчас я этот пузырёк зубами… Всё, улик нет!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Да не за что. В следующий раз мимо меня… плыви побыстрее.",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "Погоди, давай сразу договоримся. Где у неё голова заканчивается?",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Ладно, пойду в правый нижний угол. Ой, а там уже рыбка хвост спрятала!",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Вдвоём влезем. А можно я ушки в окошко высуну?",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Тогда я за неё мяукаю. А где в животе урчит, там ты.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Смотри, как она лапками облачко мнёт. Ой, а с него уже дождик капает!",
+        "pose": "peek"
+      },
+      "BBB": {
+        "line": "Кошка-то стоит. А мы с тобой теперь вверх ногами!",
+        "pose": "giggle"
+      }
+    },
+    "declined": {
+      "A": {
+        "line": "Добро пожаловать! Ты придумываешь вкус, а я тут же накладываю мороженое.",
+        "pose": "bounce",
+        "replies": [
+          "Мне шарик со вкусом первого дня каникул!",
+          "(Шёпотом.) А можно шарик со вкусом секрета?"
+        ]
+      },
+      "B": {
+        "line": "Давай. Кто заговорит первым, тот… Ой. Я проиграла.",
+        "pose": "surprise",
+        "replies": [
+          "Это не считается. Давай сначала.",
+          "Проигрыш? Тогда покажи, как я мечтаю."
+        ]
+      },
+      "AA": {
+        "line": "Первый день каникул… Ой, не успела зачерпнуть! Шарик сам из морозилки выпрыгнул!",
+        "pose": "surprise",
+        "replies": [
+          "(Ловлю шарик прямо в вафельный рожок.)",
+          "Пусть бежит. У него тоже каникулы."
+        ]
+      },
+      "AB": {
+        "line": "Со вкусом секрета… Подойди поближе, я его тихонечко зачерпну.",
+        "pose": "lean",
+        "replies": [
+          "(Прикладываю ухо к дверце морозилки.)",
+          "Тогда и есть придётся шёпотом."
+        ]
+      },
+      "BA": {
+        "line": "Стой, давай договоримся. Если хвост шевелится, это уже разговор?",
+        "pose": "peek",
+        "replies": [
+          "А то! Он уже целых три фразы сказал.",
+          "(Качаю мизинцем в такт её хвосту.)"
+        ]
+      },
+      "BB": {
+        "line": "Ладно, показывай, я повторю. Чего я так волнуюсь? Мы же просто мечтаем…",
+        "pose": "listen",
+        "replies": [
+          "(Медленно закрываю глаза и притворяюсь, что сплю.)",
+          "(Вдруг надуваю одну щёку.)"
+        ]
+      },
+      "AAA": {
+        "line": "Вот это ловкость! Держи покрепче, он опять на каникулы собрался.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Тогда и я закрываюсь! Сейчас фартук сниму и пойду с тобой.",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "Слышишь, как морозилка гудит? Это она нас прикрывает.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Ой, только рожок пока не кусай. Он тут же всё разболтает!",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "Три? Я только последнюю поняла. Он хочет сидеть между нами.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "А давай мы с тобой помечтаем, а твой мизинец с моим хвостом поболтают.",
+        "pose": "nod"
+      },
+      "BBA": {
+        "line": "Я всего-то закрыла глаза, как ты… А спать и правда захотелось.",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "Только одну щёку? А у меня за одной сразу вторая надувается!",
+        "pose": "giggle"
+      }
+    }
+  },
+  "es": {
+    "photo": {
+      "A": {
+        "line": "¡Ni me moví! El de abajo a la izquierda nadó solito hasta mi boca.",
+        "pose": "surprise",
+        "replies": [
+          "Pues cierra la boca y déjalo pasar.",
+          "(Convierto ese pez en una galletita con forma de pez.)"
+        ]
+      },
+      "B": {
+        "line": "Una patita en cada esquina… ¿No parece que hay un gato echado sobre el marco?",
+        "pose": "peek",
+        "replies": [
+          "(Le dibujo una panza enorme y redondita.)",
+          "¡Se está agarrando del borde! ¡Ya se cae!"
+        ]
+      },
+      "AA": {
+        "line": "Ya pasó. Uy, hasta se dio la vuelta y me soltó una burbuja.",
+        "pose": "lean",
+        "replies": [
+          "(Escribo «glotona» en la burbuja.)",
+          "Dice que gracias por dejarlo pasar."
+        ]
+      },
+      "AB": {
+        "line": "¡Una galleta! Entonces… ¿me dejas morderle un poquito la punta de la cola?",
+        "pose": "ask",
+        "replies": [
+          "Va, pero déjame la cabeza.",
+          "No, esta es para mí."
+        ]
+      },
+      "BA": {
+        "line": "Un poquito más redonda y ya no se nos va a ver ni a ti ni a mí.",
+        "pose": "bounce",
+        "replies": [
+          "(Le dibujo una ventanita en la panza.)",
+          "Que sea él la estrella de la foto."
+        ]
+      },
+      "BB": {
+        "line": "¡Lo tengo! Pero lo estoy sujetando con las dos manos. ¡Piensa en algo, rápido!",
+        "pose": "surprise",
+        "replies": [
+          "(Le dibujo una nube para que se siente en ella.)",
+          "(Pongo el marco de cabeza.) Ya está de pie."
+        ]
+      },
+      "AAA": {
+        "line": "Le doy un mordisco a la burbuja y… ¡listo! Ya no hay pruebas.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "De nada. La próxima vez que pases por aquí… nada un poquito más rápido.",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "Un momento. Antes de morder, aclaremos algo. ¿Hasta dónde llega la cabeza?",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Bueno, me voy a la esquina de abajo a la derecha. ¡Ay, ese ya escondió la cola!",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Si nos apretamos, cabemos. Oye… ¿puedo sacar las orejas por la ventanita?",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Entonces yo hago los maullidos. A ti te toca hacer el ruido de las tripas.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Está amasando la nube con las patitas. Oye, ¿por qué empezó a llover aquí abajo?",
+        "pose": "peek"
+      },
+      "BBB": {
+        "line": "El gato ya está de pie. ¡Pero mira cómo quedamos tú y yo, de cabeza!",
+        "pose": "giggle"
+      }
+    },
+    "declined": {
+      "A": {
+        "line": "¡Heladería abierta! Tú inventas el sabor y yo te sirvo una bola.",
+        "pose": "bounce",
+        "replies": [
+          "¡Una bola con sabor a primer día de vacaciones!",
+          "(Bajo la voz.) Una bola con sabor a secreto."
+        ]
+      },
+      "B": {
+        "line": "Va. Quien hable primero… Ay, ya perdí.",
+        "pose": "surprise",
+        "replies": [
+          "Eso no cuenta. Empezamos de nuevo.",
+          "Te toca imitarme cuando estoy en las nubes."
+        ]
+      },
+      "AA": {
+        "line": "Primer día de vacaciones… ¡Ay, se me escapó! ¡Saltó del congelador!",
+        "pose": "surprise",
+        "replies": [
+          "(La atrapo en el cono sin que se caiga.)",
+          "Déjala ir. También está de vacaciones."
+        ]
+      },
+      "AB": {
+        "line": "Con sabor a secreto… Acércate, que esta la tengo que servir sin hacer ruido.",
+        "pose": "lean",
+        "replies": [
+          "(Pego la oreja a la puerta del congelador.)",
+          "Entonces me la tengo que comer en silencio."
+        ]
+      },
+      "BA": {
+        "line": "Espera, primero aclaremos algo. Si muevo la cola, ¿cuenta como hablar?",
+        "pose": "peek",
+        "replies": [
+          "Sí. Ya van tres frases.",
+          "(Muevo el meñique al compás de su cola.)"
+        ]
+      },
+      "BB": {
+        "line": "Va, te imito. ¿Cómo puede ser que hasta para no hacer nada me ponga nerviosa?",
+        "pose": "listen",
+        "replies": [
+          "(Cierro los ojos despacito y finjo dormir.)",
+          "(De repente inflo un solo cachete.)"
+        ]
+      },
+      "AAA": {
+        "line": "¡Buena atrapada! Sujeta bien el cono, que ya se quiere ir de vacaciones otra vez.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "¡Pues yo cierro la heladería! Me quito el delantal y me voy contigo.",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "¿Oyes ese zumbido? El congelador nos está cubriendo.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "¡Ay, no muerdas el cono todavía! Ese es un chismoso.",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "¿Tres? Solo le entendí la última. Quiere sentarse entre tú y yo.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Entonces tú y yo no hacemos nada y dejamos que tu meñique platique con mi cola.",
+        "pose": "nod"
+      },
+      "BBA": {
+        "line": "Solo cerré los ojos un ratito para imitarte y… ya me dio sueño de verdad.",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "¿Un solo cachete? ¡Yo inflo uno y se me infla el otro también!",
+        "pose": "giggle"
+      }
+    }
+  },
+  "pt": {
+    "photo": {
+      "A": {
+        "line": "Eu nem me mexi! O peixinho lá de baixo, à esquerda, nadou até a minha boca.",
+        "pose": "surprise",
+        "replies": [
+          "Então fecha a boca e deixa ele passar.",
+          "(Transformo o peixe num biscoito de peixinho.)"
+        ]
+      },
+      "B": {
+        "line": "Uma patinha em cada canto… Parece que tem um gato deitado na moldura, né?",
+        "pose": "peek",
+        "replies": [
+          "(Desenho um barrigão bem redondo nele.)",
+          "Ele tá pendurado na beiradinha! Vai cair!"
+        ]
+      },
+      "AA": {
+        "line": "Passou! Ah, ele até olhou pra trás e soltou uma bolha pra mim.",
+        "pose": "lean",
+        "replies": [
+          "(Escrevo “gulosa” dentro da bolha.)",
+          "Ele tá agradecendo por você ter deixado ele passar."
+        ]
+      },
+      "AB": {
+        "line": "É biscoito? Então… posso dar só uma mordidinha na ponta da cauda?",
+        "pose": "ask",
+        "replies": [
+          "Pode. Guarda a cabeça pra mim.",
+          "Nada disso, esse é meu."
+        ]
+      },
+      "BA": {
+        "line": "Mais um pouquinho e a gente some atrás dessa barriga!",
+        "pose": "bounce",
+        "replies": [
+          "(Desenho uma janelinha na barriga do gato.)",
+          "Então deixa ele ser a estrela da foto."
+        ]
+      },
+      "BB": {
+        "line": "Peguei! Tô segurando com as duas mãos. Pensa em alguma coisa, rápido!",
+        "pose": "surprise",
+        "replies": [
+          "(Desenho uma nuvem embaixo do bumbum dele.)",
+          "(Viro a moldura de cabeça pra baixo.) Pronto, tá de pé."
+        ]
+      },
+      "AAA": {
+        "line": "Uma mordidinha e… estourou! Pronto, sumiram as provas.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "De nada! Da próxima vez que passar por aqui… é melhor nadar mais rápido.",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "Tá, mas vamos combinar uma coisa. Até onde vai a cabeça?",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Tá, vou pro cantinho de baixo, à direita. Ih, esse já escondeu a cauda.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Se a gente se apertar, cabe. Só que… posso deixar as orelhas pra fora?",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Eu faço o miado. Quando a barriga dele roncar, é com você.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Tá amassando pãozinho na nuvem! Ué, por que começou a chover aqui embaixo?",
+        "pose": "peek"
+      },
+      "BBB": {
+        "line": "O gato ficou de pé. E a gente ficou de cabeça pra baixo!",
+        "pose": "giggle"
+      }
+    },
+    "declined": {
+      "A": {
+        "line": "Olha o sorvete! Hoje você inventa o sabor e eu sirvo na hora.",
+        "pose": "bounce",
+        "replies": [
+          "Uma bola com gosto de primeiro dia de férias!",
+          "(Baixo a voz.) Uma bola sabor segredo."
+        ]
+      },
+      "B": {
+        "line": "Tá! Quem falar primeiro vai… Ih, perdi.",
+        "pose": "surprise",
+        "replies": [
+          "Essa não valeu. De novo!",
+          "Quem perder imita a outra pessoa de bobeira."
+        ]
+      },
+      "AA": {
+        "line": "Primeiro dia de férias… Eita, nem deu tempo de pegar! Pulou pra fora do freezer!",
+        "pose": "surprise",
+        "replies": [
+          "(Levanto a casquinha e pego a bola no ar.)",
+          "Deixa fugir. Ela também tá de férias."
+        ]
+      },
+      "AB": {
+        "line": "Sabor segredo? Chega mais perto. Vou ter que servir bem baixinho.",
+        "pose": "lean",
+        "replies": [
+          "(Colo a orelha na porta do freezer.)",
+          "Então vou ter que comer bem baixinho."
+        ]
+      },
+      "BA": {
+        "line": "Peraí, deixa eu perguntar antes. Se a minha cauda se mexer, conta como conversa?",
+        "pose": "peek",
+        "replies": [
+          "Conta, ela já falou três frases.",
+          "(Mexo o dedinho no ritmo da sua cauda.)"
+        ]
+      },
+      "BB": {
+        "line": "Tá, vou te imitar. Como é que eu fico nervosa até pra ficar de bobeira?",
+        "pose": "listen",
+        "replies": [
+          "(Fecho os olhos devagar e finjo que tô dormindo.)",
+          "(De repente, estufo uma bochecha.)"
+        ]
+      },
+      "AAA": {
+        "line": "Boa! Segura firme que essa bola já tá querendo tirar férias de novo.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Então vou fechar a sorveteria também! Só tirar o avental e eu vou com você.",
+        "pose": "bounce"
+      },
+      "ABA": {
+        "line": "Tá ouvindo o zumbido do freezer? Tá ajudando a disfarçar o barulho da gente.",
+        "pose": "peek"
+      },
+      "ABB": {
+        "line": "Ih, não morde a casquinha ainda. Essa aí adora entregar segredo.",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "Três? Só entendi a última. Ela quer sentar no meio da gente.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "A gente fica de bobeira e o seu dedinho bate papo com a minha cauda.",
+        "pose": "nod"
+      },
+      "BBA": {
+        "line": "Só fechei os olhos um pouquinho pra te imitar… Por que me deu sono de verdade?",
+        "pose": "lean"
+      },
+      "BBB": {
+        "line": "Uma só? Quando eu estufo a bochecha de cá, a de lá enche também!",
+        "pose": "giggle"
+      }
+    }
+  }
+}

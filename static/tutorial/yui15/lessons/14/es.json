@@ -1,0 +1,33 @@
+{
+  "title": "Tú dibujas, yo adivino",
+  "intro": "Te toca dibujar un pez.\nCon dos trazos, ella ya quiere adivinar.\nPrueba el lienzo del juego. Tu dibujo se queda en esta escena y no se envía.",
+  "outro": "Para jugar, abre «＋ → Jugar juntos → Dibuja y adivina» en el chat. Puedes elegir «Sin memoria» al empezar. Ella dibuja primero. Cuando te toque, pulsa «Listo» para enviar el dibujo. A los cinco minutos se enviará solo.",
+  "steps": {
+    "start": [
+      "El tema es un pez. ¿Quieres dibujar?",
+      "No se inicia una partida ni hay límite de tiempo. Su respuesta ya está grabada."
+    ],
+    "draw": [
+      "Dibuja dos colas de pez puntiagudas",
+      "Prueba el pincel y el botón de deshacer. ¡Ya se asoma a mirar!"
+    ],
+    "done": [
+      "Cuando termines, pulsa «Listo» arriba a la derecha",
+      "Puedes seguir dibujando. La imagen solo aparecerá en esta escena."
+    ],
+    "sample": [
+      "Usemos el dibujo de ejemplo",
+      "La práctica quedó a medias. Le daremos la vuelta al dibujo de la historia."
+    ],
+    "choice": [
+      "¿Qué pista quieres darle?",
+      "Aquí ensayamos una respuesta. En la partida puedes escribir la tuya."
+    ]
+  },
+  "labels": {
+    "draw": "Dibujar",
+    "watch": "Ver el ejemplo",
+    "tails": "Al revés son dos colas de pez.",
+    "you": "El tema era un pez, pero te dibujé a ti."
+  }
+}

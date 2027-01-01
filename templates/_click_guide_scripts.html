@@ -1,4 +1,6 @@
 <link rel="stylesheet" href="/static/tutorial/click-guide/click-guide.css?v={{ static_asset_version }}">
 {% for module in ['mask', 'highlight', 'target', 'advance', 'opened-window', 'runner', 'native', 'home-steps', 'home'] %}
+{% if module != 'opened-window' or not click_guide_chat_only|default(false) %}
 <script src="/static/tutorial/click-guide/{{ module }}.js?v={{ static_asset_version }}"></script>
+{% endif %}
 {% endfor %}

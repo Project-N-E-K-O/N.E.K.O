@@ -430,17 +430,25 @@ async def prepare_duplex_cards(manager, session):
     return CardProjection(preview, consume, cache_guard)
 
 
-def with_task_note(manager, turn_context, session, user_text, *, speech_id=None, card_reader=None):
-    """``turn_context`` for a turn of the user's in a ``session`` that carries
-    the task tools; unchanged when it does not.
+def with_task_note(manager, turn_context, session, user_text, *, speech_id=None, card_reader=None, ingress_time=None):
+    """Prepare an ordinary user turn at dispatch to its actual offline session.
 
-    The turn is named, so that a task the post-turn check files for her can be
+    A just-finished tutorial and Duplex cards are independent of task tools.
+    A server-stamped text input that predates the curtain call cannot claim it.
+
+    With task tools the turn is named, so that a task the post-turn check files for her can be
     put back into it (``record_filed_task``), and gets the task note unless
     her last task went out by a call of her own. ``speech_id`` is the id her
     reply speaks under (default: the current one).
     """
     if not isinstance(session, OmniOfflineClient) or not str(user_text or "").strip():
         return turn_context
+    if getattr(manager, "_tutorial_theater", None) is not None:
+        from main_logic.tutorial_theater import take_reader
+
+        reader = take_reader(manager, session, speech_id, ingress_time)
+        if reader is not None:
+            turn_context = replace(turn_context or TurnContext(), read_tutorial=reader)
     if card_reader is not None:
         turn_context = replace(
             turn_context or TurnContext(), read_card=card_reader,

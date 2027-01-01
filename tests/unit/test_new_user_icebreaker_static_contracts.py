@@ -334,6 +334,33 @@ def test_day1_icebreaker_script_does_not_hardcode_live2d_emotions():
     assert "releaseExpressionFile" not in fallback
 
 
+def test_seven_day_guide_and_icebreaker_keep_peer_address_in_every_locale():
+    from config.prompts.prompts_visit import VISIT_FORBIDDEN_TERMS, find_visit_forbidden_terms
+
+    def copy_lines(data, path):
+        if isinstance(data, str):
+            yield path, data
+        elif isinstance(data, dict):
+            for key, value in data.items():
+                yield from copy_lines(value, f"{path}.{key}")
+        elif isinstance(data, list):
+            for index, value in enumerate(data):
+                yield from copy_lines(value, f"{path}[{index}]")
+
+    for locale in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        guide_path = ROOT / "static" / "locales" / f"{locale}.json"
+        guide = json.loads(guide_path.read_text(encoding="utf-8"))["tutorial"]
+        icebreaker = json.loads((LOCALES_DIR / f"{locale}.json").read_text(encoding="utf-8"))
+        assert guide["avatarFloating"]["day4"]["wrap"], locale
+        assert icebreaker["day4.1AAAA.line"], locale
+
+        # Match prose in its own language. Portuguese "amo" is also a verb.
+        terms = set(VISIT_FORBIDDEN_TERMS["zh" if locale == "zh-CN" else locale])
+        for path, line in copy_lines({"tutorial": guide, "icebreaker": icebreaker}, locale):
+            matches = terms.intersection(find_visit_forbidden_terms(line))
+            assert not matches, f"{path}: {sorted(matches)}"
+
+
 def test_day1_icebreaker_copy_keeps_user_options_in_user_voice():
     locale = json.loads(LOCALE_PATH.read_text(encoding="utf-8"))
 
@@ -573,8 +600,10 @@ def test_icebreaker_assistant_messages_update_compact_caption_like_normal_chat()
         "function finalizeIcebreakerAssistantSubtitleTranslation(role, message)",
         1,
     )[0]
-    assert "if (role !== 'assistant') return;" in sync_block
-    assert "window.dispatchEvent(new CustomEvent('neko-assistant-turn-start'" in sync_block
+    # A duplicate compact caption can outlive the story panel.
+    assert sync_block.index(
+        "if (role !== 'assistant' || message.icebreaker?.storySessionId) return;"
+    ) < sync_block.index("window.dispatchEvent(new CustomEvent('neko-assistant-turn-start'")
     assert "window.dispatchEvent(new CustomEvent('neko-compact-caption-update'" in sync_block
     assert "window.dispatchEvent(new CustomEvent('neko-assistant-speech-unavailable'" not in sync_block
     assert "window.dispatchEvent(new CustomEvent('neko-assistant-turn-end'" not in sync_block
@@ -589,6 +618,7 @@ def test_icebreaker_assistant_messages_update_compact_caption_like_normal_chat()
         1,
     )[0]
     assert "if (role !== 'assistant') return;" in subtitle_block
+    assert "storySessionId" not in subtitle_block
     assert "window.subtitleBridge" in subtitle_block
     assert "bridge.beginTurn({ latch: false });" in subtitle_block
     assert "bridge.finalizeTurnWithTranslation(line)" in subtitle_block
@@ -603,6 +633,11 @@ def test_icebreaker_assistant_messages_update_compact_caption_like_normal_chat()
         "function syncIcebreakerAssistantCompactCaption(message", 1
     )[1].split("function finalizeIcebreakerAssistantSubtitleTranslation(message", 1)[0]
     assert "if (!rt.isStandaloneChatPage() || !message || message.role !== 'assistant') return;" in interpage_compact_block
+    assert (
+        interpage_compact_block.index("const meta = message.icebreaker;")
+        < interpage_compact_block.index("if (meta?.storySessionId) return;")
+        < interpage_compact_block.index("window.dispatchEvent(new CustomEvent('neko-assistant-turn-start'")
+    )
     assert "window.dispatchEvent(new CustomEvent('neko-assistant-turn-start'" in interpage_compact_block
     assert "window.dispatchEvent(new CustomEvent('neko-compact-caption-update'" in interpage_compact_block
     assert "window.dispatchEvent(new CustomEvent('neko-assistant-speech-unavailable'" not in interpage_compact_block
@@ -611,6 +646,7 @@ def test_icebreaker_assistant_messages_update_compact_caption_like_normal_chat()
         "function finalizeIcebreakerAssistantSubtitleTranslation(message", 1
     )[1].split("function waitForIcebreakerChatHostMounted(host", 1)[0]
     assert "if (!rt.isStandaloneChatPage() || !message || message.role !== 'assistant') return;" in interpage_subtitle_block
+    assert "storySessionId" not in interpage_subtitle_block
     assert "window.subtitleBridge" in interpage_subtitle_block
     assert "bridge.beginTurn({ latch: false });" in interpage_subtitle_block
     assert "bridge.finalizeTurnWithTranslation(line)" in interpage_subtitle_block
@@ -726,12 +762,16 @@ def test_icebreaker_assistant_lines_show_fake_thinking_dots_before_text():
 
 def test_icebreaker_project_tts_uses_local_mutation_headers():
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
-    speak_block = runtime.split("function speakViaProjectTts(text, voiceKey, signal)", 1)[1].split(
-        "function speakLine(text, voiceKey)",
+    speak_block = runtime.split("function speakViaProjectTts(text, voiceKey, signal, requestId)", 1)[1].split(
+        "function waitForTtsRequest(text, voiceKey)",
         1,
     )[0]
 
+    assert "request_id: requestId || makeMessageId('icebreaker-tts')" in speak_block
+    assert "requestSession?.storyFields ? {path: requestSession.nodeId} : {}" in speak_block
     assert "getLocalMutationHeaders().then(function (headers)" in speak_block
+    assert "credentials: 'same-origin'" in speak_block
+    assert "return fetch(ICEBREAKER_API_BASE + '/speak', requestOptions);" in speak_block
     assert "headers: headers" in speak_block
     assert "if (signal) requestOptions.signal = signal;" in speak_block
     assert "if (error && error.name === 'AbortError') return false;" in speak_block
@@ -771,8 +811,11 @@ def test_icebreaker_speak_line_waits_for_estimated_speech_duration():
 def test_icebreaker_choice_submission_is_mutexed_and_restores_prompt_on_failure():
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
     handle_choice_block = runtime.split("function handleChoice(detail)", 1)[1].split(
-        "function handleFreeText(detail)",
+        "function applyFreeTextInterpretation(",
         1,
+    )[0]
+    consume_block = runtime.split("function consumeChoicePrompt(node, localeData)", 1)[1].split(
+        "function clearChoicePrompt(", 1
     )[0]
     advance_choice_block = runtime.split("function advanceWithChoice(session, option, choice, label, choiceNodeId)", 1)[1].split(
         "function handleChoice(detail)",
@@ -780,10 +823,21 @@ def test_icebreaker_choice_submission_is_mutexed_and_restores_prompt_on_failure(
     )[0]
 
     assert "if (session.choiceInFlight || session.freeTextInFlight) return;" in handle_choice_block
-    assert "session.choiceInFlight = true;" in handle_choice_block
-    assert "clearChoicePrompt();" in handle_choice_block
-    assert handle_choice_block.index("session.choiceInFlight = true;") < handle_choice_block.index("clearChoicePrompt();")
-    assert handle_choice_block.index("clearChoicePrompt();") < handle_choice_block.index("appendChatMessage('user', label")
+    # Each question owns the composer until the next question or a confirmed handoff.
+    assert (
+        handle_choice_block.index("session.choiceInFlight = true;")
+        < handle_choice_block.index("consumeChoicePrompt(node, session.localeData);")
+        < handle_choice_block.index("appendChatMessage('user', label")
+    )
+    assert "if (node.clip === 1601 || node.clip === 1604) void setChoicePrompt(node, localeData, 0, true);" in consume_block
+    finish = runtime.split("async function finishSeatRoute(session, reason)", 1)[1].split("async function finishSeat(", 1)[0]
+    assert (
+        finish.index("await endIcebreakerRouteForCompletion(session, reason)")
+        < finish.index("if (activeSession !== session) return false;")
+        < finish.index("if (!ended)")
+        < finish.index("clearChoicePrompt(session);")
+    )
+    assert "else clearChoicePrompt();" in consume_block
     assert "if (!message)" in handle_choice_block
     assert "if (activeSession !== session)" in handle_choice_block
     assert "return advanceWithChoice(session, option, choice, label, choiceNodeId);" in handle_choice_block
@@ -843,7 +897,13 @@ def test_icebreaker_handoff_waits_for_context_append_before_route_end():
     )[0]
 
     assert "var session = activeSession;" in handoff_block
-    assert "function speakViaProjectTts(text, voiceKey, signal)" in runtime
+    assert "function speakViaProjectTts(text, voiceKey, signal, requestId)" in runtime
+    story_performance = runtime.split("function perform(line, pose)", 1)[1].split("async function present(", 1)[0]
+    assert (
+        story_performance.index("const id = makeMessageId('icebreaker-tts');")
+        < story_performance.index("playStoryReaction?.(pose, valid, id)")
+        < story_performance.index("speakViaProjectTts(line, '', controller.signal, id)")
+    )
     assert "function waitForTtsRequest(text, voiceKey)" in runtime
     assert "return Promise.all([speechDurationPromise, ttsRequestPromise]).then(function () {});" in runtime
     assert "var handoffSpeechPromise = Promise.resolve(false);" in handoff_block
@@ -1064,22 +1124,57 @@ def test_icebreaker_bootstrap_restores_only_an_incomplete_session_and_rebinds_it
     assert "!hasIncompleteStoredSession(configuredCharacterName)" in restore
     assert "loadIcebreakerRouteStateForRestore(configuredCharacterName)" in restore
     assert "loadScriptsForRestore()" in restore
-    assert "loadLocaleForRestore(currentLocale())" in restore
+    # The prompt and recordings must use one locale even if the UI switches during restore.
+    assert (
+        restore.index("restoreLocale = currentLocale();")
+        < restore.index("loadLocaleForRestore(restoreLocale)")
+        < restore.index("prepareSeat(restoreLocale)")
+        < restore.index("seatScripts.set(session, prepared)")
+        < restore.index("return startIcebreakerRouteForRestore(session)")
+    )
     assert "Promise.resolve(configuredCharacterName)" in restore
     assert "ICEBREAKER_API_BASE + '/route/state'" in runtime
     assert "findRestorableDaySnapshot(routeResult.state, scripts, restoreCharacterName)" in restore
     assert "if (!routeResult.loaded || !scripts || !localeData) return false;" in restore
     assert "resolveCharacterName() !== configuredCharacterName" in restore
     assert "icebreaker_restore_missing_locale" in restore
-    assert "sessionId: makeIcebreakerSessionId(snapshot.day)" in restore
-    assert "return startIcebreakerRouteForRestore(session).then(function (started)" in restore
-    assert restore.index("if (!started) return false;") < restore.index(
-        "broadcastIcebreakerClearChoicePromptSource"
+    assert (
+        restore.index("!String(snapshot.entry.sessionId).startsWith(CANDY_SESSION_PREFIX)")
+        < restore.index("if (snapshot.matchesActiveRoute) await endIcebreakerRoute(old, 'icebreaker_scene_retired')")
+        < restore.index("sessionId: makeIcebreakerSessionId(snapshot.day, snapshot.dayConfig)")
+        < restore.index("return startIcebreakerRouteForRestore(session)")
     )
-    assert "activeSession = session;" in restore
+    assert "return startIcebreakerRouteForRestore(session).then(function (started)" in restore
+    assert "var revision = seatRevision;" in restore
+    assert "if (activeSession || characterName !== resolveCharacterName()) return false;" in restore
+    assert (
+        restore.index("if (!started) return false;")
+        < restore.index("if (!activateSession(session, revision))")
+        < restore.index("return endIcebreakerRoute(session, 'icebreaker_start_cancelled')")
+        < restore.index("broadcastIcebreakerClearChoicePromptSource")
+        < restore.index("var presentationPromise = pendingSeatLine")
+        < restore.index("deliverNode(session.nodeId)")
+        < restore.index("setChoicePrompt(session.dayConfig.nodes[session.nodeId]")
+    )
+    # Both first delivery and restoration must use the same guarded owner switch.
+    activate = runtime.split("function activateSession(session, revision)", 1)[1].split("\n    }", 1)[0]
+    assert "activeSession = session;" not in restore
+    assert "revision !== seatRevision" in activate
+    assert "session.lanlanName !== resolveCharacterName()" in activate
+    assert (
+        activate.index("seatUnavailable()")
+        < activate.index("endSeatScene(activeSession);")
+        < activate.index("activeSession = session;")
+        < activate.index("seatScene = { session, controller };")
+        < activate.index("return activeSession === session;")
+    )
+    assert "!activateSession(nextSession, revision)" in runtime
+    assert "if (activeSession === session) activeSession = null;" in restore
+    assert "session.dayConfig.nodes[session.nodeId]" in restore
+    assert "sessionId: activeSession.sessionId" in runtime.split("function setChoicePrompt(", 1)[1].split("\n    }", 1)[0]
     assert "clearPendingGuideEndStateDay(String(session.day || ''));" in restore
-    assert "var presentationPromise" in restore
-    assert "var presentationPromise = setChoicePrompt(" in restore
+    assert "snapshot.entry.pendingNodeId === session.nodeId" in restore
+    assert "if (activeSession !== session) return false;" in restore
     assert "icebreaker_restore_presentation_failed" in restore
 
     snapshot_matcher = runtime.split("function findRestorableDaySnapshot", 1)[1].split(
@@ -1087,6 +1182,7 @@ def test_icebreaker_bootstrap_restores_only_an_incomplete_session_and_rebinds_it
         1,
     )[0]
     assert "if (!currentCharacterName) return null;" in snapshot_matcher
+    assert "entry.started !== true || entry.completed === true || entry.seatSkipped === true" in snapshot_matcher
     assert "if (entryCharacterName && entryCharacterName !== currentCharacterName) return;" in snapshot_matcher
     assert "if (!entryCharacterName && !matchesActiveRoute) return;" in snapshot_matcher
     assert "if (routeActive && !matchesActiveRoute) return;" in snapshot_matcher
@@ -1269,7 +1365,10 @@ def test_icebreaker_uses_broadcast_channel_for_desktop_chat_window():
     assert "case 'icebreaker_galgame_handoff'" in interpage
     assert "appendIcebreakerChatMessage(data.message)" in interpage
     assert "setIcebreakerChoicePromptFromBroadcast(data.prompt)" in interpage
-    assert "clearIcebreakerChoicePromptFromBroadcast(data.sessionId)" in interpage
+    assert "clearIcebreakerChoicePromptFromBroadcast(data.sessionId, data.retryRequestId)" in interpage
+    assert "retryRequestId: typeof retryRequestId === 'string' ? retryRequestId : undefined" in interpage
+    assert "host.clearIcebreakerChoicePrompt(action.sessionId, { retryRequestId: action.retryRequestId })" in interpage
+    assert "else host.clearIcebreakerChoicePrompt(action.sessionId);" in interpage
     assert "clearIcebreakerChoicePromptSourceFromBroadcast(data.source, data.reason)" in interpage
     assert "new CustomEvent('neko:icebreaker-galgame-handoff'" in interpage
     assert "action === 'icebreaker_reset_session_state'" in interpage
@@ -1283,7 +1382,13 @@ def test_icebreaker_uses_broadcast_channel_for_desktop_chat_window():
         "function appendIcebreakerChatMessage",
         1,
     )[0]
-    assert "shouldOpenHost = true" in icebreaker_flush_block
+    assert "if (!action.message.icebreaker?.storySessionId) shouldOpenHost = true;" in icebreaker_flush_block
+    assert (
+        icebreaker_flush_block.index("host.setIcebreakerChoicePrompt(action.prompt);")
+        < icebreaker_flush_block.index("if (!action.prompt.story && !String(action.prompt.sessionId).startsWith('icebreaker-yui15-'))")
+        < icebreaker_flush_block.rindex("shouldOpenHost = true")
+        < icebreaker_flush_block.index("if (shouldOpenHost && typeof host.openWindow === 'function')")
+    )
     assert "host.openWindow({ source: 'tutorial' })" in icebreaker_flush_block
     assert "action.source === 'new_user_icebreaker'" in icebreaker_flush_block
     assert "_icebreakerBridgeAppendBarrier" in interpage
@@ -1431,10 +1536,10 @@ def test_icebreaker_free_text_uses_llm_interpreter_before_static_fallback():
     assert "action === 'release'" in runtime
     assert "var releaseText = decision.reply || getText(localeData, fallback.releaseKey);" in runtime
     assert "var releaseText = getText(localeData, fallback.releaseKey) || decision.reply;" not in runtime
-    fallback_block = runtime.split("function fallbackFreeTextInterpretation(snapshot)", 1)[1].split(
-        "function setChoicePrompt(node, localeData, revealDelayMs)",
-        1,
-    )[0]
+    start = runtime.index("function fallbackFreeTextInterpretation(snapshot)")
+    fallback_block = runtime[start:runtime.index("function setChoicePrompt(", start)]
+    assert "action: 'respond_and_keep_options'" in fallback_block
+    assert "reply: getText(localeData, fallback.redirectKey)" in fallback_block
     assert "topicState: FREE_TEXT_TOPIC_SOFT_DERAIL" in fallback_block
     assert "topicState: FREE_TEXT_TOPIC_ON_TOPIC" not in fallback_block
     assert "neko:icebreaker-free-text-submitted" in runtime
@@ -1475,7 +1580,15 @@ def test_icebreaker_free_text_llm_flow_uses_session_snapshot_after_async_append(
     assert "dispatchIcebreakerGalgameHandoff(session, releaseMessage);" in runtime
     assert "var releaseAppend = releaseText ? appendAssistantChatMessage(releaseText, {" in runtime
     assert "}) : Promise.resolve(activeSession === session);" in runtime
-    assert "if (!didAppendRelease || activeSession !== session) return false;" in runtime
+    release = runtime.split("return releaseAppend.then(function (didAppendRelease)", 1)[1]
+    assert (
+        release.index("if (activeSession !== session) return false;")
+        < release.index("if (!didAppendRelease)")
+        < release.index("if (currentNode?.clip) interruptSeat();")
+        < release.index("return false;", release.index("if (!didAppendRelease)"))
+        < release.index("session.releasedByFreeText = true;")
+        < release.index("return finishSeatRoute(session, 'icebreaker_free_text_release')")
+    )
     assert runtime.index("return speakLine(releaseText, releaseVoiceKey);") < runtime.index(
         "dispatchIcebreakerEnded('free_text_release');"
     )
@@ -1760,12 +1873,26 @@ def test_icebreaker_treats_stale_session_skip_as_inactive_across_endpoints():
     assert "makeIcebreakerApiError('stale_session', data)" in choice_pool_block
     assert "if (isIcebreakerRouteInactiveError(error))" in choice_pool_block
 
-    speak_block = runtime.split("function speakViaProjectTts(text, voiceKey, signal)", 1)[1].split(
+    speak_block = runtime.split("function speakViaProjectTts(text, voiceKey, signal, requestId)", 1)[1].split(
         "function waitForTtsRequest",
         1,
     )[0]
-    assert "data.skipped === 'stale_session'" in speak_block
-    assert "return false;" in speak_block
+    stale_speech = speak_block.split("if (data && data.skipped === 'stale_session') {", 1)[1].split("}", 1)[0]
+    assert stale_speech.index("confirm?.(null);") < stale_speech.index("return false;")
+    # A late HTTP response can synchronously settle an already drained stream.
+    # The listener must be attached before confirming that specific speech id.
+    assert (
+        speak_block.index("expectIcebreakerSpeech?.(signal, body.request_id)")
+        < speak_block.index("return fetch(ICEBREAKER_API_BASE + '/speak', requestOptions);")
+        < speak_block.index("data.skipped === 'stale_session'")
+        < speak_block.index("if (signal.aborted || activeSession !== requestSession || !data?.ok || !data.audio_sent ||")
+        < speak_block.index("typeof data.speech_id !== 'string' || !data.speech_id.trim())")
+        < speak_block.index("const ended = waitForSeatSpeechEnd(requestSession, data.speech_id, requestedAt, signal);")
+        < speak_block.index("confirm?.(data.speech_id);")
+        < speak_block.index("return ended;")
+    )
+    rejected = speak_block.split("!data.speech_id.trim()) {", 1)[1].split("}", 1)[0]
+    assert rejected.index("confirm?.(null);") < rejected.index("return false;")
     assert "deactivateInactiveIcebreakerSession" not in speak_block
 
     start_block = runtime.split("function startForDay(day, options)", 1)[1].split(

@@ -185,10 +185,13 @@ function runFaceLoader({ petHost = true, disabled = false, readyState = 'complet
 test('face loader loads adapter, engine and bridge in order on the pet page, with the page version', async () => {
     const { added, window } = runFaceLoader();
     // each file is appended only after the previous one loaded; wait for the chain instead of a fixed delay
-    for (let i = 0; i < 100 && added.length < 3; i++) await new Promise(r => setTimeout(r, 10));
+    for (let i = 0; i < 100 && added.length < 6; i++) await new Promise(r => setTimeout(r, 10));
     assert.deepEqual(added.map(s => s.src), [
         '/static/live2d/face/neko-face-adapter.js?v=abc123',
         '/static/live2d/face/neko-face.js?v=abc123',
+        '/static/live2d/face/neko-presence.js?v=abc123',
+        '/static/live2d/live2d-presence-motion.js?v=abc123',
+        '/static/live2d/face/neko-everyday.js?v=abc123',
         '/static/live2d/face/neko-face-bridge.js?v=abc123',
     ]);
     assert.equal(window.__nekoFaceLoading, true);
@@ -200,8 +203,8 @@ test('face loader loads nothing on other pages or when switched off, and waits f
     const early = runFaceLoader({ readyState: 'loading' });
     assert.equal(early.added.length, 0);
     early.listeners.DOMContentLoaded();
-    for (let i = 0; i < 100 && early.added.length < 3; i++) await new Promise(r => setTimeout(r, 10));
-    assert.equal(early.added.length, 3);
+    for (let i = 0; i < 100 && early.added.length < 6; i++) await new Promise(r => setTimeout(r, 10));
+    assert.equal(early.added.length, 6);
 });
 
 test('motionSummary reads curve peaks and means across linear, bezier and stepped segments', () => {

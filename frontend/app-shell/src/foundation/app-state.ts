@@ -111,6 +111,8 @@ export function initAppState(): void {
         // null means unknown and leaves the user's persisted preference alone.
         coreApiProvider: '',
         coreApiSupportsIndependentAsr: null,
+        // Read-only startup fallback until the settings store has a committed value.
+        coreApiDisableTts: null,
         voiceInputResourceOptimizationEnabled: true,
         // Persisted independent-ASR provider choice: 'auto' follows the Core
         // route, 'faster_whisper' runs local recognition. Distinct from

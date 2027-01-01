@@ -14,10 +14,13 @@
     const STORAGE_KEY = 'neko_avatar_floating_guide_v1';
     const SERVER_STATE_ENDPOINT = '/api/seven-day-tutorial/state';
     const LEGACY_HOME_TUTORIAL_KEYS = Object.freeze(['neko_tutorial_home_yui_v1']);
-    const ROUND_COUNT = 7;
+    const ROUND_COUNT = 15;
+    const REPLAY_SOURCE = 'yui15_replay';
     const RESET_HISTORY_LIMIT = 20;
+    const MAX_RESET_MS = Date.parse('9999-12-31T23:59:59.999Z');
     let authoritativeReady = false;
     let authoritativeRevision = 0;
+    let authoritativeState = null;
     let readyPromise = null;
     let serverWriteQueue = Promise.resolve();
     let localMutationSequence = 0;
@@ -163,8 +166,21 @@
             skippedRounds = omitRound(skippedRounds, 1);
         }
 
+        // A finished seven-day tutorial must stay quiet after the upgrade.
+        // Preserve the actual history. Newly added days are still available on demand.
+        const legacy = !(Number(parsed.version) >= 3);
+        const settled = new Set([...completedRounds, ...skippedRounds]);
+        const legacyFinished = legacy && (
+            [1, 2, 3, 4, 5, 6, 7].every(day => settled.has(day))
+            || (legacyCompletion && !Object.keys(parsed).length)
+            || parsed.never_remind === true || parsed.status === 'never'
+        );
         return {
-            version: 2,
+            version: 3,
+            autoStopped: parsed.autoStopped === true || legacyFinished,
+            lastFullResetMs: readFullResetMs(parsed),
+            // A current opt-out only silences reminders. Migration survives replay and reset.
+            legacyTutorialSettled: parsed.legacyTutorialSettled === true || legacyFinished,
             firstSeenDate: parseCalendarDayNumber(parsed.firstSeenDate) === null
                 ? today
                 : parsed.firstSeenDate,
@@ -301,15 +317,11 @@
         const resetRounds = new Set();
         (Array.isArray(sourceHistory) ? sourceHistory : []).forEach((entry) => {
             const key = getResetHistoryEntryKey(entry);
-            if (!key || knownKeys.has(key)) {
+            if (!key || knownKeys.has(key) || entry.source === REPLAY_SOURCE) {
                 return;
             }
-            if (entry.day === 'all') {
-                for (let round = 1; round <= ROUND_COUNT; round += 1) {
-                    resetRounds.add(round);
-                }
-                return;
-            }
+            // Full resets are compared independently before merging individual rounds.
+            if (entry.day === 'all') return;
             const round = normalizeRound(entry.day);
             if (round) {
                 resetRounds.add(round);
@@ -335,7 +347,28 @@
             .slice(-RESET_HISTORY_LIMIT);
     }
 
+    function readFullResetMs(state) {
+        const saved = state.lastFullResetMs;
+        const known = Number.isSafeInteger(saved) && saved > 0 && saved <= MAX_RESET_MS ? saved : 0;
+        // Migrate older snapshots before trimming the history. A replay or a
+        // single-day reset must not displace the last explicit full reset.
+        if (!Array.isArray(state.resetHistory)) return known;
+        return state.resetHistory.reduce((time, entry) => {
+            if (entry?.day !== 'all' || entry.source === REPLAY_SOURCE || typeof entry.resetAt !== 'string') {
+                return time;
+            }
+            const at = Date.parse(entry.resetAt);
+            return at > time && at <= MAX_RESET_MS ? at : time;
+        }, known);
+    }
+
     function mergeConflictState(localState, serverState) {
+        const legacyTutorialSettled = localState.legacyTutorialSettled || serverState.legacyTutorialSettled;
+        if (localState.lastFullResetMs !== serverState.lastFullResetMs) {
+            // Old outcomes, preferences and pending replays belong to the previous schedule.
+            const latest = localState.lastFullResetMs > serverState.lastFullResetMs ? localState : serverState;
+            return { ...latest, legacyTutorialSettled };
+        }
         const serverOnlyResetRounds = getUnseenResetRounds(
             serverState.resetHistory,
             localState.resetHistory
@@ -352,10 +385,15 @@
             localState.skippedRounds.filter(round => !serverOnlyResetRounds.has(round))
                 .concat(serverState.skippedRounds.filter(round => !localOnlyResetRounds.has(round)))
         ).filter(round => !completedRounds.includes(round));
-        const baseState = serverOnlyResetRounds.size > 0 ? serverState : localState;
+        const pending = serverState.resetHistory.at(-1);
+        const serverReplay = pending?.source === REPLAY_SOURCE && serverState.manualResetRound
+            && !localState.resetHistory.some(entry => getResetHistoryEntryKey(entry) === getResetHistoryEntryKey(pending));
+        const baseState = serverOnlyResetRounds.size > 0 || serverReplay ? serverState : localState;
         return normalizeState(Object.assign({}, baseState, {
             completedRounds,
             skippedRounds,
+            autoStopped: localState.autoStopped || serverState.autoStopped,
+            legacyTutorialSettled,
             resetHistory: mergeResetHistory(localState.resetHistory, serverState.resetHistory),
         }), {
             storage: null,
@@ -400,29 +438,48 @@
         return payload || {};
     }
 
+    function preserveReminderChoice(state, other) {
+        if (!other) return state;
+        const missingStop = other.lastFullResetMs === state.lastFullResetMs && other.autoStopped && !state.autoStopped;
+        if (other.lastFullResetMs > state.lastFullResetMs || missingStop ||
+            (other.legacyTutorialSettled && !state.legacyTutorialSettled)) {
+            return mergeConflictState(state, other);
+        }
+        return state;
+    }
+
+    function acceptServerState(payload, fallback) {
+        authoritativeRevision = Math.max(0, Number(payload?.revision) || 0);
+        authoritativeState = normalizeServerPayloadState(payload, fallback);
+        return authoritativeState;
+    }
+
     async function syncServerSnapshot(state) {
         let snapshot = normalizeState(state, {
             storage: null,
             today: state && state.firstSeenDate,
         });
+        // A GET or a preceding queued PUT may have learned of a stop while
+        // this snapshot was being edited. Its revision alone would allow
+        // the stale preference to pass the server's compare-and-swap.
+        snapshot = preserveReminderChoice(snapshot, authoritativeState);
         for (let attempt = 0; attempt < 3; attempt += 1) {
             try {
                 const payload = await writeServerState(snapshot, authoritativeRevision);
-                authoritativeRevision = Math.max(0, Number(payload.revision) || 0);
-                return normalizeServerPayloadState(payload, snapshot);
+                return acceptServerState(payload, snapshot);
             } catch (error) {
                 if (!error || error.code !== 'seven_day_tutorial_revision_conflict' || !error.store) {
                     throw error;
                 }
-                const currentStore = error.store;
-                authoritativeRevision = Math.max(0, Number(currentStore.revision) || 0);
-                const serverState = normalizeServerPayloadState(currentStore, snapshot);
+                const serverState = acceptServerState(error.store, snapshot);
                 const currentLocalState = loadState({ persistMigration: false });
                 const newestLocalState = selectNewestLocalState(snapshot, currentLocalState);
                 if (getStateUpdatedAtMs(newestLocalState) <= getStateUpdatedAtMs(serverState)) {
-                    return serverState;
+                    snapshot = preserveReminderChoice(serverState, newestLocalState);
+                    if (snapshot === serverState) return serverState;
+                } else {
+                    snapshot = mergeConflictState(newestLocalState, serverState);
                 }
-                snapshot = mergeConflictState(newestLocalState, serverState);
             }
         }
         throw new Error('seven-day tutorial state conflict retry limit reached');
@@ -482,11 +539,13 @@
         const state = normalizeState(rawState, Object.assign({}, options, { storage }));
         const needsMigration = rawState.version !== state.version
             || rawState.legacyMigrationCompleted !== true
+            || (state.lastFullResetMs > 0 && rawState.lastFullResetMs !== state.lastFullResetMs)
             || JSON.stringify(normalizeRoundList(rawState.completedRounds)) !== JSON.stringify(state.completedRounds)
             || JSON.stringify(normalizeRoundList(rawState.skippedRounds)) !== JSON.stringify(state.skippedRounds);
         if (needsMigration && (!options || options.persistMigration !== false)) {
-            if (!isLegacyOnlyMigration) {
-                state.updatedAt = state.updatedAt || new Date().toISOString();
+            // Schema migration alone must not make an old local snapshot newer than the server.
+            if (!isLegacyOnlyMigration && !Object.keys(rawState).length) {
+                state.updatedAt = new Date().toISOString();
             }
             saveState(state, { storage, syncServer: false });
         }
@@ -515,7 +574,8 @@
             lastServerSyncError = null;
             return synchronizedState;
         }
-        const latestLocalState = loadState();
+        const latestLocalState = preserveReminderChoice(loadState(), synchronizedState);
+        writeLocalState(latestLocalState);
         enqueueServerWrite(latestLocalState);
         return latestLocalState;
     }
@@ -526,8 +586,8 @@
         }
         readyPromise = (async () => {
             const storage = resolveStorage();
-            const localWasStored = Object.keys(readRawState(storage)).length > 0
-                || hasLegacyHomeTutorialCompletion(storage);
+            const stored = readRawState(storage);
+            const localWasStored = Object.keys(stored).length > 0 || hasLegacyHomeTutorialCompletion(storage);
             const localState = loadState();
             const initialMutationSequence = localMutationSequence;
             if (!canUseServerState() || !await waitForStorageBarrier()) {
@@ -540,7 +600,7 @@
                     throw new Error(`seven-day tutorial state read failed: ${response.status}`);
                 }
                 const payload = await response.json();
-                authoritativeRevision = Math.max(0, Number(payload && payload.revision) || 0);
+                acceptServerState(payload, localState);
                 if (localMutationSequence !== initialMutationSequence) {
                     const synchronizedMutationSequence = localMutationSequence;
                     const mutatedLocalState = loadState();
@@ -551,18 +611,20 @@
                     );
                 }
                 if (payload && payload.initialized === true && payload.state) {
-                    const authoritativeState = normalizeState(payload.state, {
-                        storage: null,
-                        today: localState.firstSeenDate,
-                    });
-                    const settledByLegacyMigration = payload.settledByLegacyMigration === true;
-                    if (
-                        !settledByLegacyMigration
-                        && localWasStored
-                        && getStateUpdatedAtMs(localState) > getStateUpdatedAtMs(authoritativeState)
-                    ) {
+                    // An offline stop may predate newer progress in another
+                    // window. A legacy home marker alone is not such a stop.
+                    let candidate = authoritativeState;
+                    const sameSchedule = localState.lastFullResetMs === authoritativeState.lastFullResetMs;
+                    if (localState.lastFullResetMs > authoritativeState.lastFullResetMs ||
+                        (sameSchedule && getStateUpdatedAtMs(localState) > getStateUpdatedAtMs(authoritativeState))) {
+                        candidate = localState;
+                    } else if (Number(stored.version) >= 3 && stored.autoStopped === true
+                            && getStateUpdatedAtMs(stored) > 0 && !authoritativeState.autoStopped) {
+                        candidate = preserveReminderChoice(authoritativeState, localState);
+                    }
+                    if (payload.settledByLegacyMigration !== true && localWasStored && candidate !== authoritativeState) {
                         const synchronizedMutationSequence = localMutationSequence;
-                        const synchronizedState = await syncServerSnapshot(localState);
+                        const synchronizedState = await syncServerSnapshot(candidate);
                         return finishInitialServerSynchronization(
                             synchronizedState,
                             synchronizedMutationSequence
@@ -624,6 +686,7 @@
             today: todayValue || getTodayLocalDate(),
         });
         const today = todayValue || getTodayLocalDate();
+        if (state.autoStopped && !isReplayPending(state)) return null;
         if (state.manualResetRound) {
             return state.manualResetRound;
         }
@@ -652,7 +715,8 @@
         const state = loadState(options);
         state.currentRound = null;
         if (state.pendingRound === round) state.pendingRound = null;
-        if (state.manualResetRound === round) state.manualResetRound = null;
+        if (state.manualResetRound === round && !isReplayPending(state)) state.manualResetRound = null;
+        if (options?.endState?.day === round) state.lastEndState = options.endState;
         if (normalizedOutcome === 'complete') {
             state.completedRounds = normalizeRoundList(state.completedRounds.concat(round));
             state.skippedRounds = omitRound(state.skippedRounds, round);
@@ -667,6 +731,24 @@
 
     function markDay1Completed(options) {
         return markRoundOutcome(1, 'complete', options);
+    }
+
+    // A one-day replay travels through the existing cross-window reset request.
+    // Unlike an explicit full reset, it never removes the original outcome.
+    function requestReplay(roundValue, options) {
+        const day = requireRound(roundValue);
+        const state = loadState(options);
+        const resetAt = new Date().toISOString();
+        state.manualResetRound = day;
+        state.updatedAt = resetAt;
+        state.resetHistory = state.resetHistory.concat([{ day, source: REPLAY_SOURCE, resetAt }]).slice(-RESET_HISTORY_LIMIT);
+        if (!saveState(state, options)) throw new Error('tutorial_replay_not_saved');
+        return state;
+    }
+
+    function isReplayPending(state) {
+        const request = state.resetHistory.at(-1);
+        return !!state.manualResetRound && request?.source === REPLAY_SOURCE && request.day === state.manualResetRound;
     }
 
     function resetRound(roundValue, options) {
@@ -702,7 +784,9 @@
     function resetAll(options) {
         const state = loadState(options);
         const resetAt = new Date().toISOString();
+        state.lastFullResetMs = Math.max(Date.parse(resetAt), state.lastFullResetMs + 1);
         state.firstSeenDate = resolveToday(options);
+        state.autoStopped = false;
         state.completedRounds = [];
         state.skippedRounds = [];
         state.currentRound = null;
@@ -754,6 +838,12 @@
         state.lastAutoShownRound = null;
         state.lastAutoShownDate = '';
         state.lastAutoReservationId = '';
+        // Keep rollback and an explicit opt-out together in a single revision.
+        if (options?.stopAuto === true) {
+            state.autoStopped = true;
+            if (state.pendingRound === round) state.pendingRound = null;
+            if (state.manualResetRound === round && !isReplayPending(state)) state.manualResetRound = null;
+        }
         state.updatedAt = new Date().toISOString();
         saveState(state, options);
         return true;
@@ -784,6 +874,8 @@
         getNextAutoRound,
         markRoundOutcome,
         markDay1Completed,
+        requestReplay,
+        isReplayPending,
         resetRound,
         resetAll,
         markAutoStartReservation,

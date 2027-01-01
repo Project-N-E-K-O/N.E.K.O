@@ -1,0 +1,55 @@
+{
+  "title": "¿A quién le gustan los caramelos?",
+  "intro": "Youyi confundió a quien compró los caramelos con quien se los comió. Consulta el origen de una impresión y vuelve al cuento. No hace falta editar nada.",
+  "outro": "En «Cómo te recuerda», abre una impresión y pulsa «¿Por qué lo recuerda?». Algunas impresiones no tienen una fuente que puedas consultar y otras no se pueden editar.",
+  "steps": {
+    "quick": [
+      "Abre el menú rápido",
+      "Pasa el cursor sobre el personaje y pulsa la estrella de cuatro puntas."
+    ],
+    "memory": [
+      "Memoria",
+      "Abre la ventana de memoria. Puedes saltarte esta parte si prefieres mantenerla en privado."
+    ],
+    "profile": [
+      "Cómo te recuerda",
+      "En la otra ventana, abre esta pestaña para ver las impresiones."
+    ],
+    "aboutYou": [
+      "Sobre ti",
+      "Busca las entradas sobre ti."
+    ],
+    "impression": [
+      "Elige una impresión",
+      "Abre la que quieras consultar. Si no hay ninguna que puedas abrir, salta este paso."
+    ],
+    "why": [
+      "¿Por qué lo recuerda?",
+      "Consulta el origen. Puedes guardarte los detalles."
+    ],
+    "sourceClose": [
+      "Cierra el panel con ×",
+      "Compara las palabras originales si aparecen. Si no hay fuente, no pasa nada."
+    ],
+    "back": [
+      "Volvamos a los caramelos",
+      "Cierra la ventana de memoria para seguir el cuento."
+    ],
+    "candy": [
+      "Una pista en la bolsa",
+      "Youyi recuerda «Te encantan los caramelos de fresa». La etiqueta dice «Caramelos de fresa que compré para Youyi»."
+    ],
+    "choice": [
+      "¿Quién se comió los caramelos?",
+      "Elige qué responderle."
+    ],
+    "correction": [
+      "Ahora queda claro",
+      "«Los caramelos de fresa los compré para Youyi». Solo corregimos el cuento. Deja tus recuerdos como están."
+    ]
+  },
+  "labels": {
+    "one": "Tú te lo comiste.",
+    "two": "A mí también me gustan. Ya somos dos."
+  }
+}

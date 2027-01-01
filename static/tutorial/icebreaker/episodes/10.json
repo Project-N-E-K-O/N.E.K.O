@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "那我今天就上班啦？快，给我派个活儿！",
+        "pose": "bounce",
+        "replies": [
+          "只许咬一口，猜猜夹心什么味。",
+          "先别吃，给这颗糖起个名字。"
+        ]
+      },
+      "B": {
+        "line": "对，没牙印。可要是有人听见咔嚓一声呢？",
+        "pose": "lean",
+        "replies": [
+          "快门响了呗。不信再拍一张。",
+          "（扮成棒棒糖）我反对，我要作证！"
+        ]
+      },
+      "AA": {
+        "line": "草莓！……等一下，我好像还没咬到夹心。",
+        "pose": "peek",
+        "replies": [
+          "（盖章）准你加班，再咬一口。",
+          "（掰开糖）夹心我来尝。"
+        ]
+      },
+      "AB": {
+        "line": "就叫「再来一口」吧。你喊它一声试试？",
+        "pose": "aside",
+        "replies": [
+          "再来一口……哎，等等！",
+          "（忍住笑）改名，叫「分你一半」。"
+        ]
+      },
+      "BA": {
+        "line": "好，你数到三。这回我抿着嘴，保准拍不到牙。",
+        "pose": "nod",
+        "replies": [
+          "（举起相机）三！",
+          "一、二……你嘴边还有糖。"
+        ]
+      },
+      "BB": {
+        "line": "糖也能作证？那请问，你看清是谁咬你了吗？",
+        "pose": "ask",
+        "replies": [
+          "（学糖说话）只看见两颗小尖牙。",
+          "没看清。就听见她说了句「好甜」。"
+        ]
+      },
+      "AAA": {
+        "line": "头一回这么想加班。唔……好酸！谁往里塞的柠檬呀？",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "先别告诉我。你要是一眯眼，我就猜柠檬。",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "好嘞！……后半句没听清，刚好在嚼呢。",
+        "pose": "giggle"
+      },
+      "ABB": {
+        "line": "分你一半……哎，怎么换我上当了。给，大的归你。",
+        "pose": "shy"
+      },
+      "BAA": {
+        "line": "哪有直接数三的！我两只耳朵才竖好一只。",
+        "pose": "surprise"
+      },
+      "BAB": {
+        "line": "哪儿？……哎，先别按！你就等我张嘴是吧？",
+        "pose": "blush"
+      },
+      "BBA": {
+        "line": "你看，是不是这两颗？……我干嘛还张嘴给你看呀！",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "好甜……是这个声音吗？哎，我怎么还帮你破案了。",
+        "pose": "giggle"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "那我今天就上班囉？快，第一個工作是什麼？",
+        "pose": "bounce",
+        "replies": [
+          "只能咬一口，猜猜看裡面包什麼。",
+          "先別吃，幫這顆糖取個名字。"
+        ]
+      },
+      "B": {
+        "line": "對，沒牙印。可是……有人聽到喀嚓一聲怎麼辦？",
+        "pose": "lean",
+        "replies": [
+          "快門的聲音啊。不信再拍一張。",
+          "（扮成棒棒糖）我反對！我要作證！"
+        ]
+      },
+      "AA": {
+        "line": "草莓！……等一下，我好像還沒咬到內餡耶。",
+        "pose": "peek",
+        "replies": [
+          "（蓋章）准妳加班，再咬一口。",
+          "（把糖掰開）內餡換我試吃。"
+        ]
+      },
+      "AB": {
+        "line": "就叫「再吃一口」好了。你叫叫看？",
+        "pose": "aside",
+        "replies": [
+          "再吃一口……欸，等等！",
+          "（忍住笑）改名，叫「分你一半」。"
+        ]
+      },
+      "BA": {
+        "line": "好，你數到三。這次我把嘴巴閉緊，一定拍不到牙齒。",
+        "pose": "nod",
+        "replies": [
+          "（舉起相機）三！",
+          "一、二……妳嘴邊還有糖。"
+        ]
+      },
+      "BB": {
+        "line": "糖果也能作證喔？那請問，你有看清楚是誰咬你的嗎？",
+        "pose": "ask",
+        "replies": [
+          "（學糖果說話）只看到兩顆小虎牙。",
+          "沒看清楚。只聽到她說「好甜」。"
+        ]
+      },
+      "AAA": {
+        "line": "第一次這麼想加班。唔……好酸！誰在裡面塞檸檬啦？",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "先別告訴我喔。你眼睛一瞇，我就猜檸檬。",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "好啊！……後半句沒聽清楚，剛好在嚼。",
+        "pose": "giggle"
+      },
+      "ABB": {
+        "line": "分你一半……欸，怎麼換我上當了。來，大塊的給你。",
+        "pose": "shy"
+      },
+      "BAA": {
+        "line": "哪有人直接數三的！我的耳朵才豎起來一邊耶。",
+        "pose": "surprise"
+      },
+      "BAB": {
+        "line": "哪裡？……欸，先別按！你就等我張嘴對不對？",
+        "pose": "blush"
+      },
+      "BBA": {
+        "line": "你看，是不是這兩顆？……我幹嘛還張嘴給你看啦！",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "好甜……是這個聲音嗎？欸，我怎麼還幫你破案了。",
+        "pose": "giggle"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "So I start work today? Quick, give me my first assignment!",
+        "pose": "bounce",
+        "replies": [
+          "One bite. Guess the flavor of the filling.",
+          "Don’t eat it yet. Give it a name."
+        ]
+      },
+      "B": {
+        "line": "Right. No bite mark. But what if someone heard a crunch?",
+        "pose": "lean",
+        "replies": [
+          "That was the shutter. Want another picture to prove it?",
+          "(As the lollipop) Objection! I’d like to testify!"
+        ]
+      },
+      "AA": {
+        "line": "Strawberry! …Wait, I don’t think I’ve even got to the filling yet.",
+        "pose": "peek",
+        "replies": [
+          "(I stamp the form.) Overtime approved. One more bite.",
+          "(I break the candy open.) I’ll taste the filling."
+        ]
+      },
+      "AB": {
+        "line": "Let’s call it “One More Bite.” Go on, call its name!",
+        "pose": "aside",
+        "replies": [
+          "One more bite… Hey, wait!",
+          "(I stifle a laugh.) New name. “Half for You.”"
+        ]
+      },
+      "BA": {
+        "line": "Okay, count to three. I’ll keep my lips sealed. No teeth in this shot!",
+        "pose": "nod",
+        "replies": [
+          "(I lift the camera.) Three!",
+          "One, two… You’ve still got candy on your lip."
+        ]
+      },
+      "BB": {
+        "line": "Candy can testify? Well then, did you get a good look at who bit you?",
+        "pose": "ask",
+        "replies": [
+          "(As the candy) All I saw was a pair of little fangs.",
+          "No. I just heard her say, “So sweet.”"
+        ]
+      },
+      "AAA": {
+        "line": "Never been so happy to work late. Whoa, that’s sour! Who put lemon in there?",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Don’t tell me yet. If your eyes scrunch up, I’m guessing lemon.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "You got it! …Sorry, missed that last part. I was chewing.",
+        "pose": "giggle"
+      },
+      "ABB": {
+        "line": "Half for you… Hey, how’d I fall for it this time? Here, you get the bigger half.",
+        "pose": "shy"
+      },
+      "BAA": {
+        "line": "You can’t start at three! I only had one ear up!",
+        "pose": "surprise"
+      },
+      "BAB": {
+        "line": "Where? …Hey, don’t take it yet! You’re just waiting for me to open my mouth, huh?",
+        "pose": "blush"
+      },
+      "BBA": {
+        "line": "Were they these two? …Why did I just open my mouth and show you?",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "So sweet… Was that the voice? Oh no, I just helped you crack the case.",
+        "pose": "giggle"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "じゃ、今日が初出勤？早くお仕事ちょうだい！",
+        "pose": "bounce",
+        "replies": [
+          "ひとかじりで、中が何味か当ててみて。",
+          "食べるのは待って。この飴に名前をつけて。"
+        ]
+      },
+      "B": {
+        "line": "そうそう、歯形なんてないよね。でも、カシャッて音、誰かに聞かれてたら？",
+        "pose": "lean",
+        "replies": [
+          "シャッターの音だよ。ほら、もう一枚撮ろう。",
+          "（棒つき飴になりきって）異議あり！証言します！"
+        ]
+      },
+      "AA": {
+        "line": "いちご！……待って、私、まだ真ん中までかじってないかも。",
+        "pose": "peek",
+        "replies": [
+          "（ハンコを押す）残業を許可します。もうひと口！",
+          "（飴を割る）中身の味見は任せて。"
+        ]
+      },
+      "AB": {
+        "line": "「もうひと口」にしよ！ちょっと名前、呼んでみて？",
+        "pose": "aside",
+        "replies": [
+          "もうひと口……あっ、待って！",
+          "（笑いをこらえて）「半分あげる」に改名しよう。"
+        ]
+      },
+      "BA": {
+        "line": "いいよ、三つ数えてね。今度は口、ぎゅって閉じるから、絶対に歯は写らないよ。",
+        "pose": "nod",
+        "replies": [
+          "（カメラを構える）さん！",
+          "いち、に……口のとこに飴、ついてるよ。"
+        ]
+      },
+      "BB": {
+        "line": "飴も証言できるの？では、あなたをかじったのが誰か、はっきり見えましたか？",
+        "pose": "ask",
+        "replies": [
+          "（飴の声で）小さなキバが二本見えただけです。",
+          "見えませんでした。「あまーい」って声だけ。"
+        ]
+      },
+      "AAA": {
+        "line": "こんなに残業したいの初めて。んっ……すっぱっ！中にレモン入れたの誰？",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "まだ答え、言わないでね。目がぎゅってなったら、レモンにするから。",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "はーい！……後半はちょっと聞こえなかったなあ。ちょうどかじってて。",
+        "pose": "giggle"
+      },
+      "ABB": {
+        "line": "半分あげる……あれ、今度は私が引っかかっちゃった。はい、大きいほうどうぞ。",
+        "pose": "shy"
+      },
+      "BAA": {
+        "line": "いきなり三はずるいよ！まだ耳、片っぽしか立ててないのに。",
+        "pose": "surprise"
+      },
+      "BAB": {
+        "line": "どこ？……あっ、まだ撮らないで！私が口を開けるの、狙ってるでしょ？",
+        "pose": "blush"
+      },
+      "BBA": {
+        "line": "見て、もしかしてこの二本？……って、私、なんで口開けて見せてるの！",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "あまーい……こんな声でしたか？あれ、私、犯人捜しに協力しちゃってるよ。",
+        "pose": "giggle"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "그럼 나 오늘부터 출근이야? 얼른 일 좀 시켜 줘!",
+        "pose": "bounce",
+        "replies": [
+          "한 입만 깨물고 안에 무슨 맛인지 맞혀 봐.",
+          "먹기 전에 이 사탕 이름부터 지어 봐."
+        ]
+      },
+      "B": {
+        "line": "맞아, 자국은 없어. 근데 누가 딱 소리 난 걸 들었으면?",
+        "pose": "lean",
+        "replies": [
+          "셔터 소리지. 못 믿겠으면 또 찍어 봐.",
+          "(막대사탕이 되어) 이의 있어요! 증언할게요!"
+        ]
+      },
+      "AA": {
+        "line": "딸기! …잠깐, 아직 속까지 못 깨문 것 같은데.",
+        "pose": "peek",
+        "replies": [
+          "(도장을 찍는다) 야근 허락할게. 한 입 더!",
+          "(사탕을 쪼갠다) 속은 내가 맛볼게."
+        ]
+      },
+      "AB": {
+        "line": "‘한 입 더’로 하자. 네가 이름 한번 불러 볼래?",
+        "pose": "aside",
+        "replies": [
+          "한 입 더… 앗, 잠깐!",
+          "(웃음을 참는다) ‘반 줄게’로 바꾸자."
+        ]
+      },
+      "BA": {
+        "line": "좋아, 셋까지 세 줘. 입 꼭 다물게. 이번엔 이빨 안 보일걸.",
+        "pose": "nod",
+        "replies": [
+          "(카메라를 든다) 셋!",
+          "하나, 둘… 입가에 사탕 묻었어."
+        ]
+      },
+      "BB": {
+        "line": "사탕도 증언을 해? 그럼 누가 깨물었는지 똑똑히 보셨어요?",
+        "pose": "ask",
+        "replies": [
+          "(사탕 목소리로) 송곳니 두 개만 보였어요.",
+          "못 봤어요. ‘아, 달다’ 하는 소리만 들렸죠."
+        ]
+      },
+      "AAA": {
+        "line": "야근하고 싶은 건 처음이야. 으, 셔! 누가 안에 레몬 넣었어?",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "아직 말하지 마. 네 눈이 가늘어지면 레몬으로 찍을래.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "네, 한 입 더! …뒷말은 잘 안 들렸어. 한창 씹고 있었거든.",
+        "pose": "giggle"
+      },
+      "ABB": {
+        "line": "반 줄게… 앗, 이번엔 내가 당했네. 자, 큰 쪽이 네 거야.",
+        "pose": "shy"
+      },
+      "BAA": {
+        "line": "바로 셋이 어딨어! 귀도 이제 한쪽밖에 못 세웠는데.",
+        "pose": "surprise"
+      },
+      "BAB": {
+        "line": "어디? …앗, 아직 찍지 마! 나 입 벌리길 기다리는 거지?",
+        "pose": "blush"
+      },
+      "BBA": {
+        "line": "봐, 혹시 이 송곳니야? …내가 왜 입까지 벌려서 보여 주지!",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "아, 달다… 이런 목소리였어? 어, 어쩌다 내가 범인까지 찾아 주고 있지?",
+        "pose": "giggle"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "Так я уже сегодня выхожу на работу? Скорее давай задание!",
+        "pose": "bounce",
+        "replies": [
+          "С одного укуса угадай вкус начинки.",
+          "Пока не ешь. Придумай леденцу имя."
+        ]
+      },
+      "B": {
+        "line": "Верно, никаких следов. А если кто-нибудь спросит, что это так щёлкнуло?",
+        "pose": "lean",
+        "replies": [
+          "Это затвор щёлкнул. Не веришь? Давай ещё кадр.",
+          "(От лица леденца.) Возражаю! Я хочу дать показания!"
+        ]
+      },
+      "AA": {
+        "line": "Клубника! …Погоди, я, кажется, до начинки ещё не добралась.",
+        "pose": "peek",
+        "replies": [
+          "(Ставлю печать.) Разрешаю один сверхурочный укус!",
+          "(Ломаю леденец пополам.) Начинку попробую я."
+        ]
+      },
+      "AB": {
+        "line": "Назову его «Откуси ещё». Позови-ка его по имени!",
+        "pose": "aside",
+        "replies": [
+          "Откуси ещё… Эй, погоди!",
+          "(Сдерживаю смех.) Переименуем в «Половину тебе»."
+        ]
+      },
+      "BA": {
+        "line": "Давай. Считай до трёх. Я губы сожму, и ни один зуб в кадр не попадёт.",
+        "pose": "nod",
+        "replies": [
+          "(Поднимаю камеру.) Три!",
+          "Раз, два… У тебя на губах ещё сахар."
+        ]
+      },
+      "BB": {
+        "line": "Леденец даёт показания? Тогда скажите, вам удалось разглядеть, кто вас укусил?",
+        "pose": "ask",
+        "replies": [
+          "(Голосом леденца.) Видно было только два клычка.",
+          "Нет. Только слышно было, как она сказала «Как сладко!»"
+        ]
+      },
+      "AAA": {
+        "line": "Никогда так не хотелось работать сверхурочно! Ой, кислятина! Кто туда лимон положил?",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Пока не говори. Если зажмуришься, скажу, что лимон.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "С удовольствием! …А дальше я не расслышала, как раз жевала.",
+        "pose": "giggle"
+      },
+      "ABB": {
+        "line": "Половину тебе… Ой, теперь я попалась! Держи, тебе кусочек побольше.",
+        "pose": "shy"
+      },
+      "BAA": {
+        "line": "Кто же сразу с трёх начинает! У меня пока только одно ухо встало.",
+        "pose": "surprise"
+      },
+      "BAB": {
+        "line": "Где? …Ой, не снимай пока! Ты только и ждёшь, когда я рот открою, да?",
+        "pose": "blush"
+      },
+      "BBA": {
+        "line": "Гляди, вот эти два? …Ой, ну зачем я сама рот открыла и всё показала!",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "Как сладко! …Таким голосом? Ой, а что это я тебе помогаю дело раскрыть?",
+        "pose": "giggle"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "¿Hoy empiezo a trabajar? ¡Rápido, encárgame algo!",
+        "pose": "bounce",
+        "replies": [
+          "Adivina de qué es el relleno. Un solo mordisco, ¿eh?",
+          "No te lo comas todavía. Primero ponle un nombre al dulce."
+        ]
+      },
+      "B": {
+        "line": "Exacto, ningún mordisco. Pero ¿y si alguien oyó un chasquido?",
+        "pose": "lean",
+        "replies": [
+          "Fue la cámara. Si no me crees, saquemos otra foto.",
+          "(Haciendo de piruleta) ¡Protesto! ¡Quiero declarar!"
+        ]
+      },
+      "AA": {
+        "line": "¡Fresa!… Espera, creo que todavía no llegué al relleno.",
+        "pose": "peek",
+        "replies": [
+          "(Pongo un sello.) Horas extra aprobadas. ¡Otro mordisco!",
+          "(Parto el dulce.) El relleno lo pruebo yo."
+        ]
+      },
+      "AB": {
+        "line": "Se va a llamar «Dale otro mordisco». ¿A ver cómo suena si lo llamas tú?",
+        "pose": "aside",
+        "replies": [
+          "Dale otro mordisco… ¡Oye, espera!",
+          "(Aguanto la risa.) Cambio de nombre. «Te doy la mitad»."
+        ]
+      },
+      "BA": {
+        "line": "Va, cuenta hasta tres. Voy a apretar los labios. ¡Ni un diente va a salir en la foto!",
+        "pose": "nod",
+        "replies": [
+          "(Levanto la cámara.) ¡Tres!",
+          "Uno, dos… Te quedó azúcar en la boca."
+        ]
+      },
+      "BB": {
+        "line": "¿Una piruleta puede declarar? A ver, ¿alcanzaste a ver quién te mordió?",
+        "pose": "ask",
+        "replies": [
+          "(Imito a la piruleta.) Solo vi dos colmillitos.",
+          "No vi bien. Solo oí que decía «¡Qué dulce!»."
+        ]
+      },
+      "AAA": {
+        "line": "Nunca había tenido tantas ganas de hacer horas extra. Mmm… ¡Qué ácido! ¿Quién le puso limón?",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "No me digas todavía. Si entrecierras los ojos, voy a decir que es de limón.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "¡Con gusto!… Lo último no lo oí bien, justo estaba masticando.",
+        "pose": "giggle"
+      },
+      "ABB": {
+        "line": "Te doy la mitad… ¡Ay, ahora caí yo! Toma, para ti el pedazo grande.",
+        "pose": "shy"
+      },
+      "BAA": {
+        "line": "¡No se vale empezar por tres! Apenas me dio tiempo de levantar una oreja.",
+        "pose": "surprise"
+      },
+      "BAB": {
+        "line": "¿Dónde?… ¡Espera, no saques la foto todavía! Estás esperando a que abra la boca, ¿verdad?",
+        "pose": "blush"
+      },
+      "BBA": {
+        "line": "A ver, ¿eran estos dos?… ¡Pero si yo solita te estoy enseñando los dientes!",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "¡Qué dulce!… ¿Era esa voz? Ay, ¿por qué te estoy ayudando a resolver el caso?",
+        "pose": "giggle"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Então já começo a trabalhar hoje? Rápido, me dá uma tarefa!",
+        "pose": "bounce",
+        "replies": [
+          "Uma mordida só. Adivinha o sabor do recheio.",
+          "Antes de provar, dá um nome pro pirulito."
+        ]
+      },
+      "B": {
+        "line": "Isso, nada de mordida. Mas e se alguém ouviu o crec?",
+        "pose": "lean",
+        "replies": [
+          "Foi a câmera. Quer ver? Vamos tirar outra.",
+          "(Faço a voz do pirulito.) Protesto! Quero depor!"
+        ]
+      },
+      "AA": {
+        "line": "Morango!… Peraí, acho que nem cheguei no recheio.",
+        "pose": "peek",
+        "replies": [
+          "(Dou uma carimbada.) Hora extra aprovada. Mais uma mordida!",
+          "(Parto o pirulito.) Eu provo o recheio."
+        ]
+      },
+      "AB": {
+        "line": "Vai se chamar “Dá mais uma mordida”. Experimenta chamar ele!",
+        "pose": "aside",
+        "replies": [
+          "Dá mais uma mordida… Ei, peraí!",
+          "(Seguro o riso.) Troca pra “Te dou metade”."
+        ]
+      },
+      "BA": {
+        "line": "Tá, conta até três. Vou fechar bem a boca. Não vai aparecer nem um dentinho.",
+        "pose": "nod",
+        "replies": [
+          "(Levanto a câmera.) Três!",
+          "Um, dois… tem um restinho de doce no canto da sua boca."
+        ]
+      },
+      "BB": {
+        "line": "Pirulito pode depor? Então me diz, viu direitinho quem te mordeu?",
+        "pose": "ask",
+        "replies": [
+          "(Imito o pirulito.) Só vi duas presinhas.",
+          "Não vi direito. Só ouvi ela falar “que docinho”."
+        ]
+      },
+      "AAA": {
+        "line": "Nunca quis tanto fazer hora extra. Hum… Que azedo! Quem pôs limão aí dentro?",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Não me conta ainda. Se você apertar os olhos, eu chuto limão.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "Pode deixar!… A segunda parte eu não ouvi direito. Tava mastigando.",
+        "pose": "giggle"
+      },
+      "ABB": {
+        "line": "Te dou metade… Ih, dessa vez eu que caí! Toma, o pedaço maior é seu.",
+        "pose": "shy"
+      },
+      "BAA": {
+        "line": "Como assim, já foi pro três? Só deu tempo de levantar uma orelha!",
+        "pose": "surprise"
+      },
+      "BAB": {
+        "line": "Onde?… Ei, não tira a foto ainda! Tá só esperando eu abrir a boca, né?",
+        "pose": "blush"
+      },
+      "BBA": {
+        "line": "Olha aqui, eram essas duas?… Pra que eu fui abrir a boca e te mostrar?",
+        "pose": "shy"
+      },
+      "BBB": {
+        "line": "Que docinho… Era essa a voz? Ih, eu mesma tô ajudando a resolver o caso.",
+        "pose": "giggle"
+      }
+    }
+  }
+}
