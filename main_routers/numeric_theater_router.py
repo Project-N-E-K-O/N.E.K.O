@@ -2780,13 +2780,17 @@ async def speak_numeric_block(request: Request):
             return _domain_value_error(exc, 409)
 
 
+def _end_receipt_id(payload: Mapping[str, Any]) -> str:
+    return str(payload.get("end_receipt_id") or "").strip()
+
+
 async def _validated_receipt(
     store: NumericV2ArchiveStore,
     payload: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Read asynchronously and verify clients reference only this ended Session's receipt."""  # noqa: DOCSTRING_CJK
 
-    receipt = await store.aload(str(payload.get("end_receipt_id") or "").strip())
+    receipt = await store.aload(_end_receipt_id(payload))
     if receipt is None:
         raise NumericV2ArchiveError("numeric_end_receipt_not_found")
     # The client holds the version the receipt was written for. Order it the way publication
@@ -2836,7 +2840,7 @@ async def archive_numeric_session(request: Request):
         return _error("numeric_archive_request_invalid", 400)
     lock = _request_lock(
         _archive_request_locks,
-        str(payload.get("end_receipt_id") or ""),
+        _end_receipt_id(payload),
     )
     async with lock:
         store: NumericV2ArchiveStore | None = None
@@ -2952,6 +2956,19 @@ async def archive_numeric_session(request: Request):
                 async with character_config_mutation_lock, runtime.story_session_guard():
                     if await asyncio.to_thread(store.pending_forget, receipt["story_id"], receipt.get("character_id", "")):
                         return _error("numeric_theater_memory_forget_pending", 409)
+                    # A skip or forget may have changed the receipt while we waited for the locks.
+                    # Writing the stale snapshot back would revive a discarded archive request.
+                    receipt = await _validated_receipt(store, payload)
+                    if receipt.get("status") == "skipped":
+                        return _error("numeric_archive_already_skipped", 409)
+                    if receipt.get("status") == "written":
+                        return _error(
+                            "numeric_archive_state_changed", 409,
+                            **(await _written_archive_error_fields(store, receipt)),
+                        )
+                    expected_request_id = str(receipt.get("archive_request_id") or "")
+                    if expected_request_id and archive_request_id != expected_request_id:
+                        return _error("numeric_archive_request_mismatch", 409)
                     compatible = True
                     try:
                         stored = await runtime.restore_session(receipt["session_id"])
@@ -3348,7 +3365,7 @@ async def skip_numeric_session_archive(request: Request):
         return validation_error
     lock = _request_lock(
         _archive_request_locks,
-        str(payload.get("end_receipt_id") or ""),
+        _end_receipt_id(payload),
     )
     async with lock:
         try:

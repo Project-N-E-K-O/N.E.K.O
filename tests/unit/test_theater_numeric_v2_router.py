@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 import gc
 import hashlib
 import json
 import os
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -6034,6 +6036,8 @@ def test_numeric_superseded_written_receipt_does_not_overwrite_a_newer_cold_arch
         session=first,
         ending=None,
     )
+    staged_path = store._staged_archive_path(first_receipt["receipt_id"])
+    first_archive = store._read(staged_path)
     store.update(first_receipt, status="written")
     store.commit_staged_public_archive(first_receipt)
     second = session(2, "新版本开场。")
@@ -6052,12 +6056,11 @@ def test_numeric_superseded_written_receipt_does_not_overwrite_a_newer_cold_arch
     assert "新版本开场" in published["opening"]["performance"]
 
     # Legacy leftover staged copies belong to the superseded receipt and must not overwrite the newer archive.
-    store._write(store._staged_archive_path(first_receipt["receipt_id"]), {
-        "session_id": second.session_id,
-        "story_id": second.story_package_id,
-        "revision": 1,
-    })
-    assert store.commit_staged_public_archive(first_receipt) == 0
+    store._write(staged_path, first_archive)
+    result = store.commit_staged_public_archive(first_receipt)
+    assert result.status == "superseded"
+    assert result == 0
+    assert staged_path.exists()
     assert store._read(public_path) == published
 
 
@@ -7889,6 +7892,141 @@ def _ended_archive_payload(client):
     }).json()
     return {**scope, "revision": 0, "end_receipt_id": ended["end_receipt_id"],
             "archive_request_id": ended["archive_request_id"]}
+
+
+@pytest.fixture
+def archive_memory_calls(monkeypatch):
+    calls = []
+
+    async def post(url, **kwargs):
+        calls.append(url)
+        body = ({"ok": True, "forget_marker": "marker_1"} if url.endswith("/theater/forget")
+                else {"status": "cached", "count": 1})
+        return SimpleNamespace(status_code=200, is_success=True, content=b"{}", json=lambda: body)
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    return calls
+
+
+@pytest.mark.parametrize("suffix", ["", "/skip"])
+def test_archive_receipt_lock_key(tmp_path, monkeypatch, archive_memory_calls, suffix):
+    keys = []
+    original = numeric_theater_router._request_lock
+
+    def record(locks, request_id):
+        if locks is numeric_theater_router._archive_request_locks:
+            keys.append(request_id)
+        return original(locks, request_id)
+
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        monkeypatch.setattr(numeric_theater_router, "_request_lock", record)
+        receipt_id = payload["end_receipt_id"]
+        response = client.post("/api/theater-numeric/session/archive" + suffix, json={
+            **payload, "end_receipt_id": f" {receipt_id} ",
+        })
+    assert response.status_code == 200, response.text
+    assert keys == [receipt_id]
+
+
+@contextmanager
+def _pause_first_archive(monkeypatch, pool, client, payload):
+    at_gate, release = Event(), Event()
+    original = numeric_theater_router._runtime_for_story
+
+    async def gated(*args, **kwargs):
+        if not at_gate.is_set():
+            at_gate.set()
+            assert await asyncio.to_thread(release.wait, 10)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(numeric_theater_router, "_runtime_for_story", gated)
+    saving = pool.submit(client.post, "/api/theater-numeric/session/archive", json=payload)
+    try:
+        assert at_gate.wait(10)
+        yield saving
+    finally:
+        release.set()
+
+
+def test_archive_receipt_padded_skip_waits(tmp_path, monkeypatch, archive_memory_calls):
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    with _client(tmp_path, monkeypatch) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        payload = _ended_archive_payload(client)
+        receipt_id = payload["end_receipt_id"]
+        with _pause_first_archive(monkeypatch, pool, client, payload) as saving:
+            skipping = pool.submit(client.post, "/api/theater-numeric/session/archive/skip", json={
+                **payload, "end_receipt_id": f" {receipt_id} ",
+            })
+            wait([skipping], timeout=1)
+        saved, skipped = saving.result(timeout=10), skipping.result(timeout=10)
+    assert saved.status_code == 200 and saved.json()["status"] == "written"
+    assert skipped.status_code == 409 and skipped.json()["reason"] == "numeric_archive_already_written"
+    assert len(archive_memory_calls) == 1
+    assert store.load(receipt_id)["status"] == "written"
+
+
+def test_archive_receipt_forgotten_while_waiting(tmp_path, monkeypatch, archive_memory_calls):
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    with _client(tmp_path, monkeypatch) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        payload = _ended_archive_payload(client)
+        with _pause_first_archive(monkeypatch, pool, client, payload) as saving:
+            forgotten = client.post("/api/theater-numeric/memory/forget", json={
+                "story_id": payload["story_id"], "character_id": "character_" + "1" * 32,
+            })
+            assert forgotten.status_code == 200, forgotten.text
+        response = saving.result(timeout=10)
+    assert response.status_code == 409, response.text
+    assert response.json()["reason"] == "numeric_archive_already_skipped"
+    assert not any("/cache/" in url for url in archive_memory_calls)
+    assert store.load(payload["end_receipt_id"])["status"] == "skipped"
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("skipped", "numeric_archive_already_skipped"),
+    ("written", "numeric_archive_state_changed"),
+    ("deleted", "numeric_end_receipt_not_found"),
+    ("reassigned", "numeric_archive_request_mismatch"),
+    ("writing", None),
+])
+def test_archive_receipt_rechecked_under_lock(tmp_path, monkeypatch, archive_memory_calls, change, reason):
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original = numeric_theater_router._memory_operation_lock
+
+    @asynccontextmanager
+    async def changed(*args, **kwargs):
+        async with original(*args, **kwargs):
+            receipt = store.load(receipt_id)
+            if change == "deleted":
+                store._receipt_path(receipt_id).unlink()
+            elif change == "reassigned":
+                store.update(receipt, status="writing", archive_request_id="another_request")
+            else:
+                store.update(receipt, status=change)
+            yield
+
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        receipt_id = payload["end_receipt_id"]
+        monkeypatch.setattr(numeric_theater_router, "_memory_operation_lock", changed)
+        response = client.post("/api/theater-numeric/session/archive", json=payload)
+    if change == "writing":
+        assert response.status_code == 200 and response.json()["status"] == "written"
+        assert len(archive_memory_calls) == 1
+        assert store.load(receipt_id)["status"] == "written"
+        return
+    assert response.status_code == 409, response.text
+    assert response.json()["reason"] == reason
+    if change == "written":
+        assert response.json()["archive_status"] == "written"
+    assert archive_memory_calls == []
+    assert not store._staged_archive_path(receipt_id).exists()
+    if change == "deleted":
+        assert not store._receipt_path(receipt_id).exists()
+    elif change == "reassigned":
+        assert store.load(receipt_id)["archive_request_id"] == "another_request"
+    else:
+        assert store.load(receipt_id)["status"] == change
 
 
 @pytest.mark.parametrize(
