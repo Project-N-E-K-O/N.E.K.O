@@ -1,0 +1,33 @@
+{
+  "title": "You draw, I guess",
+  "intro": "Your turn to draw a fish.\nTwo strokes in, she’s ready to guess.\nTry the game’s drawing board. Your sketch stays in this scene and won’t be sent.",
+  "outro": "For a full game, open + → Play together → Draw & guess in chat. You can choose No memory at the start. She draws first. On your turn, tap Done to send your picture. It goes automatically after five minutes.",
+  "steps": {
+    "start": [
+      "The prompt is “Fish”. Want to draw?",
+      "No live round or timer. Her guess is part of the recording."
+    ],
+    "draw": [
+      "Sketch two pointy fish tails",
+      "Try the brush and Undo. She’s already leaning in."
+    ],
+    "done": [
+      "Tap Done at the top right when you’re ready",
+      "You can keep drawing. The picture only appears in this scene."
+    ],
+    "sample": [
+      "Let’s use the sample picture",
+      "The practice drawing wasn’t finished. We’ll turn the page from the story instead."
+    ],
+    "choice": [
+      "What hint will you give her?",
+      "This demo suggests a line. In a game you can type your own."
+    ]
+  },
+  "labels": {
+    "draw": "Draw a fish",
+    "watch": "See the sample",
+    "tails": "Turn it upside down. Two fish tails!",
+    "you": "The prompt was a fish. I drew you."
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "box": {
+    "home": [
+      "Casa de",
+      "papelão"
+    ],
+    "prefix": "Só",
+    "answer": "gatinhos"
+  },
+  "hub": {
+    "preview": "Exemplo sem login",
+    "pending": "O painel ainda não está pronto.",
+    "missing": "Não foi possível carregar o menu."
+  }
+}

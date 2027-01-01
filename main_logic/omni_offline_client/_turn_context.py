@@ -183,6 +183,7 @@ class TurnContext:
     read_advice: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
     advice_locale: str | None = field(default=None, kw_only=True)
     read_card: Callable[[int], str] | None = field(default=None, kw_only=True, repr=False)
+    read_tutorial: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
 
     proposal: Any = field(default=None, kw_only=True, repr=False)
 
@@ -194,11 +195,14 @@ class TurnContext:
     turn_key: str = field(default="", kw_only=True, repr=False)
 
     @property
+    def projects_per_request(self) -> bool:
+        """Send the whole reader to the request builder, even without a base message."""
+        return (self.read_advice is not None or self.read_card is not None
+                or self.read_tutorial is not None or bool(self.task_note))
+
+    @property
     def empty(self) -> bool:
-        return (
-            self.resident is None and self.ephemeral is None
-            and self.read_advice is None and self.read_card is None and not self.task_note
-        )
+        return self.resident is None and self.ephemeral is None and not self.projects_per_request
 
     def _advice_layout(self, *, card_only: bool = False) -> tuple[str, str, int]:
         base = getattr(self.ephemeral, "content", "")
@@ -222,16 +226,17 @@ class TurnContext:
         return self._advice_layout()[2]
 
     def request_ephemeral(self):
-        """This request's ephemeral message: recall, live advice, then the task note."""
+        """This request's ephemeral message, with any fixed task note always last."""
         base = self._advised_ephemeral()
-        if not self.task_note:
+        tutorial = self.read_tutorial() if self.read_tutorial else None
+        if not self.task_note and not tutorial:
             return base
         content = getattr(base, "content", None)
         if base is not None and not isinstance(content, str):
             return base
         metadata = dict(getattr(base, "metadata", None) or {})
         metadata[TURN_CONTEXT_MARK] = "ephemeral"
-        text = f"{content}\n{self.task_note}" if content else self.task_note
+        text = "\n".join(part for part in (content, tutorial, self.task_note) if part)
         return HumanMessage(content=text, metadata=metadata)
 
     def _advised_ephemeral(self):

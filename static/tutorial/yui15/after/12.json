@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "我对着你左耳说「出发」，右边的海怎么回呀？",
+    "replies": [
+      "哗啦——它说快上船！",
+      "（戴上左耳机，拉起行李箱）走啦！"
+    ],
+    "context": "收行李时，充电线已经装好，接下来要拿耳机。"
+  },
+  "zh-TW": {
+    "line": "我在你左耳說「出發」，右邊的海會怎麼回呀？",
+    "replies": [
+      "嘩啦——它說快上船！",
+      "（戴上左耳的耳機，拉起行李箱）走囉！"
+    ],
+    "context": "收行李時，充電線已經放好了，接著要拿耳機。"
+  },
+  "en": {
+    "line": "If I say “Let’s go!” in your left ear, what does the sea say in your right?",
+    "replies": [
+      "Whoosh! “All aboard!”",
+      "(I put in the left earbud and grab my bag.) Let’s go!"
+    ],
+    "context": "The charging cable was packed, and the headphones were next."
+  },
+  "ja": {
+    "line": "左耳に「出発！」ってささやいたら、右耳の海はなんて返すかな？",
+    "replies": [
+      "ざざーん！「早く船に乗って！」だって。",
+      "（左耳にイヤホンをつけて、バッグを持つ）行こっ！"
+    ],
+    "context": "荷造りで充電ケーブルを入れて、次はイヤホンの番。"
+  },
+  "ko": {
+    "line": "내가 네 왼쪽 귀에 대고 “출발!” 하면 오른쪽 귀엔 바다가 뭐라고 할까?",
+    "replies": [
+      "철썩! 얼른 배에 타래!",
+      "(왼쪽 이어폰을 끼고 캐리어 손잡이를 쭉 올린다) 가자!"
+    ],
+    "context": "짐을 싸면서 충전선을 챙겼고 다음은 이어폰 차례였다."
+  },
+  "ru": {
+    "line": "Я шепну тебе в левое ушко «Поехали!» А что в правое шепнёт море?",
+    "replies": [
+      "Ш-ш-ш… «Все на борт!»",
+      "(Вставляю левый наушник и беру сумку.) В путь!"
+    ],
+    "context": "Кабель для зарядки уже в сумке, на очереди наушники."
+  },
+  "es": {
+    "line": "Yo digo «¡Vamos!» en tu oído izquierdo. ¿Qué dice el mar en el derecho?",
+    "replies": [
+      "¡Chof! Dice que subamos al barco.",
+      "(Me pongo el auricular izquierdo y agarro la maleta.) ¡Vamos!"
+    ],
+    "context": "El cable de carga ya estaba en la maleta y tocaba guardar los auriculares."
+  },
+  "pt": {
+    "line": "Se eu disser “Bora!” no seu ouvido esquerdo, o que o mar responde no direito?",
+    "replies": [
+      "Chuá! Tá chamando a gente pro barco!",
+      "(Coloco o fone esquerdo e pego a mala.) Bora!"
+    ],
+    "context": "O cabo já estava na mala e era a vez dos fones."
+  }
+}

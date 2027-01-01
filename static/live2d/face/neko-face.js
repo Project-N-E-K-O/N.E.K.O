@@ -327,7 +327,7 @@
       this.ch = {}; CH.forEach(c => { this.ch[c] = 0; });
       this.pulses = []; this.cues = [];
       this.clock = 0; this.line = null; this.sentIdx = -1; this.speechEnd = null; this.plan = null; this.lastDims = null;
-      this.audio = { meanEnv: 0, nEnv: 0, f0s: [], prev: [0, 0], lastFlash: -9, lastNod: -9, firstInSent: true, silentFor: 0, voicedFor: 0, lastT: -1 };
+      this._resetSpeechAudio();
       this.blink = { next: rnd(1.5, 4), t0: -9, last: -9, double: false };
       this.gaze = { x: 0, y: 0, tx: 0, ty: 0, next: rnd(.5, 2), glanceUntil: -1, hx: 0, hy: 0 };
       this.micro = { next: rnd(...CFG.micro.idleEvery) };
@@ -355,6 +355,8 @@
         if (this.enabled) this._writeBig();
         this.lateWrite();
       };
+      // An isolated actor can draw after Cubism saves its parameters. The host owns this callback.
+      if (opts.drawOnly) return;
       model.internalModel.on('beforeMotionUpdate', this._onBefore);
       model.internalModel.on('afterMotionUpdate', this._onUpdate);      // 在物理之前写：头发跟着动
       model.internalModel.on('beforeModelUpdate', this._onFinal);
@@ -367,6 +369,7 @@
       if (on === this._active) return;
       this._active = on;
       const im = this.model.internalModel;
+      if (this.opts.drawOnly) return;
       if (on) { if (this.opts.noIdle !== false) this._stripIdle(im); }
       else this._restoreIdle(im);
     }
@@ -405,7 +408,15 @@
       const cur = c.getParameterValueByIndex(p.i), want = p.min + clamp(b, 0, 1) * (p.max - p.min);
       if (want > cur) c.setParameterValueByIndex(p.i, want);
     }
+    // Invoke only in beforeModelUpdate. loadParameters undoes this frame's
+    // writes, so never subtract those deltas again from the next owner's pose.
+    drawFrame() {
+      if (!this.opts.drawOnly || !this.enabled) return;
+      try { this._tick(); this._onFinal(); }
+      finally { this._added = {}; }
+    }
     destroy() {
+      if (this.opts.drawOnly) { this.setActive(false); return; }
       try {
         const im = this.model.internalModel;
         im.off('afterMotionUpdate', this._onUpdate); im.off('beforeMotionUpdate', this._onBefore); im.off('beforeModelUpdate', this._onFinal);
@@ -521,20 +532,44 @@
         this._pop(k, 1, at, hold);
       }
     }
+    // Speech can qualify for a close-up after its sentence was planned.
+    // Tag only the automatic author combo, never a tap, idle or user binding.
+    _autoCombo(combo, at, hold, d, onPlay) {
+      const play = () => {
+        if (this.opts?.preferChatGesture?.()) return;
+        const first = this.symPop?.length || 0;
+        this._popCombo(combo, null, hold, d);
+        for (let i = first; i < this.symPop?.length; i++) this.symPop[i].author = true;
+        if (this.symPop?.length > first) onPlay?.();
+      };
+      if (at == null) play(); else this._cue(at, play, true);
+    }
+    yieldAutoExpression() {
+      for (const cue of this.cues) if (cue.author) cue.done = true;
+      this.symPop = this.symPop.filter(p => !p.author);
+      if (this.bigOn && !this.bigOn.X.mapped) {
+        // The file path reserves a slot before fade-in. Undo only an unseen reservation.
+        if (!this.bigOn.shown) this.bigLast = this.bigOn.previousLast;
+        this.bigOn = null;
+      }
+    }
     _bigExprCue(d, apex, s) {   // 情绪够深（≥ .65）、离上次 ≥ 12 秒才放；一次一个；手势表情只配对应的情绪
-      if (this.clock - this.bigLast < CFG.bigExp.gap) return;
+      // A pending author combo holds one slot, but only a played combo starts the cooldown.
+      if (this.clock - this.bigLast < CFG.bigExp.gap || this.cues?.some(c => c.author && !c.done)) return;
       let dom = null, dv = 0; for (const k of DIMS) if (d[k] > dv) { dv = d[k]; dom = k; }
       // 用户自己绑定的表情最优先
       const mg = this._authorGroup(dom), ml = mg && (this.mapExps || {})[mg];
       if (ml && dv >= CFG.bigExp.min) { this._startBig(ml[Math.floor(Math.random() * ml.length)], apex, dv); return; }
+      if (this.opts?.preferChatGesture?.()) return;
       // 模型作者在情绪动作里配好的组合（星星眼 + 齿口 + 捂嘴……）：按作者的用法出
       const au = this.prof && this.prof.author;
       if (au && dv >= CFG.bigExp.min) {
         let g = this._authorGroup(dom); if (g === 'shy' && !(au.groups.shy || []).length) g = 'happy';
         const combo = g && this._authorCombo(au.groups, g);
         if (combo) {
-          this._popCombo(combo, apex - .1, CFG.bigExp.hold[0] + (CFG.bigExp.hold[1] - CFG.bigExp.hold[0]) * dv, d);
-          this.bigLast = this.clock; this._log('author:' + g, { combo: combo.join('+'), w: +dv.toFixed(2) });
+          this._autoCombo(combo, apex - .1, CFG.bigExp.hold[0] + (CFG.bigExp.hold[1] - CFG.bigExp.hold[0]) * dv, d, () => {
+            this.bigLast = this.clock; this._log('author:' + g, { combo: combo.join('+'), w: +dv.toFixed(2) });
+          });
           return;
         }
       }
@@ -547,7 +582,7 @@
     }
     _startBig(X, apex, dv, hold) {
       const B = CFG.bigExp, w = X.mapped ? 1 : clamp(.55 + (dv - B.min) * 1.3, .55, 1);      // 用户自己绑定的照文件里的值完整显示：帽子、眼镜这类开关只开七成会半透明
-      this.bigOn = { X, at: this.clock + (apex - this.getTime()) - B.a * .5, a: B.a, h: hold || B.hold[0] + (B.hold[1] - B.hold[0]) * dv, r: B.r, w };   // 用一直往前走的时钟：说完话语音时间归零也能淡出
+      this.bigOn = { X, previousLast: this.bigLast, at: this.clock + (apex - this.getTime()) - B.a * .5, a: B.a, h: hold || B.hold[0] + (B.hold[1] - B.hold[0]) * dv, r: B.r, w };   // 用一直往前走的时钟：说完话语音时间归零也能淡出
       this.bigLast = this.clock; this._log('expr:' + X.name, { emo: X.emo, w: +w.toFixed(2), mapped: !!X.mapped });
     }
     // 情绪余味：主程序给的情绪（回合的情绪分析）在说完 / 没在说话时用模型自己的大表情挂几秒再慢慢落下（原来的表情系统会一直挂到下一次情绪）
@@ -556,6 +591,7 @@
       const g = String(label).toLowerCase(), B = CFG.bigExp;
       let L = (this.mapExps || {})[g];
       if (!L) {
+        if (this.opts?.preferChatGesture?.()) return;
         const d = LABEL[g]; if (!d) return;
         let dom = null, dv = 0; for (const k in d) if (d[k] > dv) { dv = d[k]; dom = k; }
         const alias = { amuse: ['joy', 'amuse'], joy: ['joy', 'amuse'], affection: ['affection', 'joy'], worry: ['worry', 'fear'], fear: ['fear', 'worry'], weary: ['weary', 'doubt'], doubt: ['doubt', 'weary'] };
@@ -568,7 +604,7 @@
         const C = ((au && au.groups[g]) || []).map(c => c.filter(k => this.P['s_' + k] && !/^wave/.test(k))).filter(c => c.length);   // 挥手去掉，其余照用
         if (g === 'neutral' || !C.length) return;
         const combo = C[Math.floor(Math.random() * C.length)];
-        this._popCombo(combo, null, rnd(B.linger.hold[0], B.linger.hold[1]), Object.assign(zeroDims(), LABEL[g] || {}));
+        this._autoCombo(combo, null, rnd(B.linger.hold[0], B.linger.hold[1]), Object.assign(zeroDims(), LABEL[g] || {}));
         this.bigLast = this.clock; this._log('linger', { label: g, combo: combo.join('+') });
         return;
       }
@@ -582,6 +618,7 @@
       const age = this.clock - O.at, v = pulse(age, O.a, O.h, O.r) * O.w;
       if (age > O.a + O.h + O.r) { this.bigOn = null; return; }
       if (v <= 0) return;
+      O.shown = true;
       for (const p of O.X.ps) {     // 和 Live2D 表情一样的三种混合，按权重淡入淡出
         const cur = this.core.getParameterValueByIndex(p.i);
         const tgt = p.b === 'Multiply' ? cur * (1 + (p.v - 1) * v) : p.b === 'Overwrite' ? cur + (p.v - cur) * v : cur + p.v * v;
@@ -750,10 +787,11 @@
       this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = []; this.plan = null;   // 没有文字的语音不重演上一条回复
       this.lastDims = null; this.moodRun = null; this.turnMood(label); this._restFace();
       const at = this.getTime(); this.joined = at > .1 ? at : 0;      // 说到一半才接上：这之前该做的点头、颠动已经过去了
-      Object.assign(this.audio, { meanEnv: 0, nEnv: 0, f0s: [] });
+      this._resetSpeechAudio();
       this.setState('speaking');
     }
     endSpeech() {
+      this._resetSpeechAudio();
       this.speechEnd = this.clock; this.setState('idle'); this._log('end');
       if (this.hostLabel) this._linger(this.hostLabel);
       // 说完之后的那一下：问句 → 看着你等回答；闹别扭 → 扭开头再偷瞄回来；难过 → 眼神落下、呼一口气
@@ -781,6 +819,16 @@
     test(k, n, secs = 1.2) { this._test = { k, n, until: this.clock + secs }; }
 
     // ---------------------------------------------------------------- 语音特征（每帧）
+    _resetSpeechAudio() {
+      // Peaks and breaths belong to one utterance. A nod or brow flash
+      // keeps its cooldown even when the next reply interrupts this one.
+      this.audio ??= { lastFlash: -9, lastNod: -9 };
+      Object.assign(this.audio, {
+        meanEnv: 0, nEnv: 0, f0s: [], prev: [0, 0], sm: null, pk: 0, lastPeak: -1,
+        firstInSent: true, silentFor: 0, voicedFor: 0, paused: false, lastT: -1
+      });
+      this._stressAt = null;
+    }
     onAudio(f) {
       if (this.state !== 'speaking') return;
       // 用页面时钟：audio.currentTime 更新比帧粗，同一个值会连着几帧，导致漏峰
@@ -871,7 +919,7 @@
       if (/[？?]\s*$/.test(s.text)) this._cue(s.end - 0.35, () => this._tilt(Math.random() < .5 ? -1 : 1));
       this._symCues(s, P);
     }
-    _cue(at, fn) { if (!this.joined || at >= this.joined) this.cues.push({ at, fn }); }
+    _cue(at, fn, author = false) { if (!this.joined || at >= this.joined) this.cues.push({ at, fn, author }); }
     _runCues() {
       const now = this.getTime();
       for (const c of this.cues) if (!c.done && now >= c.at) { c.done = true; try { c.fn(); } catch (_) {} }

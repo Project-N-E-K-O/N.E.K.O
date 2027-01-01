@@ -7,7 +7,7 @@ import {
   COMPACT_HISTORY_SCROLLBAR_VISIBLE_MS,
   computeCompactHistoryEnterDelay,
   computeCompactHistoryExitDelay,
-} from './compact/history/CompactExportHistoryPanel';
+} from './messages/ExportHistoryPanel';
 import MessageList from './full/MessageList';
 import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY, ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from './avatar-tools/selection';
 import { COMPACT_TOOLBAR_STORAGE_KEY } from './compact/toolbar/compactToolbarItems';
@@ -8846,6 +8846,60 @@ describe('compact composer behaviors kept from the design review', () => {
     await advance(120);
     expect(orb).toHaveAttribute('data-face', 'plus');
     expect(orb).not.toHaveClass('is-stamping');
+  });
+
+  it.each([
+    ['A then A', 0, 'icebreaker-day1-candy-test', 'hide', true],
+    ['B then B', 1, 'icebreaker-day1-candy-test', 'hide', true],
+    ['earlier reply hint', 0, 'icebreaker-day1-candy-test', 'reply', true],
+    ['another session', 0, 'icebreaker-day1-candy-other', 'hide', false],
+    ['ordinary icebreaker', 1, 'icebreaker-day2-test', 'hide', false],
+  ] as const)('handles a stationary pointer between prompts: %s', async (_, index, nextId, hint, allowed) => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    stubRectsByClass({
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      'composer-choice-option': { left: 60, top: 170, width: 300, height: 36 },
+    });
+    const onChoiceSelect = vi.fn();
+    const props = { chatSurfaceMode: 'compact', compactChatState: 'input', onChoiceSelect } as const;
+    const first = {
+      source: 'new_user_icebreaker' as const,
+      day1SeatHint: 'reply' as const,
+      sessionId: 'icebreaker-day1-candy-test',
+      options: [{ choice: 'A', label: 'Yes' }, { choice: 'B', label: 'Sure' }],
+    };
+    const second = { ...first, sessionId: nextId, day1SeatHint: hint,
+      options: [{ choice: 'A', label: 'Cushion' }, { choice: 'B', label: 'Ear' }] };
+    const { rerender } = render(<App {...props} choicePrompt={first} />);
+    const target = () => document.querySelectorAll('.composer-choice-option .composer-galgame-option-text-inner')[index] as HTMLElement;
+    const mouse = { clientX: 120, clientY: 190, button: 0, pointerType: 'mouse' };
+    await advance(1200);
+    fireEvent.pointerMove(target(), mouse);
+    fireEvent.pointerDown(target(), mouse);
+    fireEvent.pointerUp(target(), mouse);
+    fireEvent.click(target(), mouse);
+    expect(onChoiceSelect).toHaveBeenCalledExactlyOnceWith(first.options[index], first.source);
+    rerender(<App {...props} />);
+    await advance(1200);
+    rerender(<App {...props} choicePrompt={second} />);
+    await advance(100);
+    // A press during the entrance, even if released much later, is stale.
+    expect(fireEvent.pointerDown(target(), mouse)).toBe(false);
+    await advance(12000);
+    fireEvent.pointerUp(target(), mouse);
+    expect(fireEvent.click(target(), mouse)).toBe(false);
+    expect(fireEvent.pointerDown(document.body, mouse)).toBe(false);
+    expect(fireEvent.pointerDown(target(), { ...mouse, button: 2 })).toBe(false);
+    expect(onChoiceSelect).toHaveBeenCalledTimes(1);
+    expect(fireEvent.pointerDown(target(), mouse)).toBe(allowed);
+    fireEvent.pointerUp(target(), mouse);
+    fireEvent.click(target(), mouse);
+    expect(onChoiceSelect).toHaveBeenCalledTimes(allowed ? 2 : 1);
+    if (allowed) expect(onChoiceSelect).toHaveBeenLastCalledWith(second.options[index], second.source);
   });
 
   it('shields choices that float in under a still mouse, even when they get there a few frames late', async () => {

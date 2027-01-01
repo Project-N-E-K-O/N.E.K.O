@@ -871,7 +871,7 @@ function finalizePopupClosedState(popup) {
 // 新手教程（第三、四天那几幕）还在找、还在操作原来的侧面板（character-settings、animation-settings、
 // 间隔那几个），教程进行中照旧用原来那一套，等教程改到新界面再拿掉这条路
 function settingsPopupLayout() {
-    if (window.isInTutorial === true) return 'legacy';
+    if (window.isInTutorial === true && !window.NekoYui15?.active) return 'legacy';
     return window.NekoAvatarMenu && typeof window.NekoAvatarMenu.buildQuickPanel === 'function' ? 'quick' : 'legacy';
 }
 
@@ -4105,7 +4105,7 @@ const AvatarPopupMixin = {
         // 引导模式下阻止关闭设置弹窗，防止用户误触打断 yui-guide 引导流程
         // （showPopup 切换关闭与 closePopupById 两条路径共用）
         function isTutorialGuardedSettingsClose(buttonId) {
-            if (window.isInTutorial === true && buttonId === 'settings') {
+            if (window.isInTutorial === true && !window.NekoYui15?.active && buttonId === 'settings') {
                 console.log(`[${prefix}] 引导中：阻止关闭设置弹出框`);
                 return true;
             }

@@ -267,6 +267,11 @@ static/jukebox/*.bvh
 static/jukebox/*.fbx
 tests/prompt_dump.json
 
+# Generated from assets/tutorial-audio/*.tar.gz (keep yui15/morning.webp tracked).
+/static/assets/tutorial/yui15/*/*.mp3
+/static/assets/tutorial/guide-audio/*/*.mp3
+/static/tutorial/encounter/voices/*.js
+
 # 内置 Live2D 模型源码打包在 assets/<name>.tar.gz；build_frontend 解压到此
 /static/yui-origin/
 /static/yui-lolita/

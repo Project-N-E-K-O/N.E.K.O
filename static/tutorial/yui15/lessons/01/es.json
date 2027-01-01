@@ -1,0 +1,56 @@
+{
+  "title": "¿Hola? ¡Hola!",
+  "intro": "Pulsa la huella para decir «¿Hola?» y dale un dulce. El mensaje se queda aquí. Puedes omitir el ajuste con la rueda, que guarda el nuevo tamaño.",
+  "outro": "Abre «＋» para elegir un objeto y pulsa su icono otra vez para soltarlo. Para cambiar el tamaño, gira la rueda sobre Youyi.",
+  "steps": {
+    "send": [
+      "Pulsa la huella y dile «¿Hola?»",
+      "Ya tienes el mensaje de prueba escrito en el chat."
+    ],
+    "plus": [
+      "Abre «＋» o el menú de objetos",
+      "Busca algo rico para darle de comer."
+    ],
+    "sugar": [
+      "Elige «Piruleta»",
+      "Ahora puedes acercársela con el ratón."
+    ],
+    "feed": [
+      "Acércasela a la boca y haz clic",
+      "Puedes darle hasta tres bocados. Para soltar la piruleta, pulsa su icono otra vez."
+    ],
+    "eat": [
+      "¿Otro bocado?",
+      "Vuelve a pulsar la piruleta para soltarla"
+    ],
+    "lastBite": [
+      "¿El último bocado?",
+      "Si ya ha comido bastante, pulsa la piruleta para soltarla."
+    ],
+    "drop": [
+      "¡Tres bocados! Guarda el resto.",
+      "Vuelve a pulsar la piruleta para soltarla"
+    ],
+    "zoom": [
+      "Pon el cursor sobre Youyi y gira la rueda hacia abajo",
+      "Gira la rueda hacia abajo sobre el personaje desbloqueado. El nuevo tamaño se guardará."
+    ],
+    "choice": [
+      "Cuando dijiste «¿Hola?», ¿a quién llamabas?",
+      "Elige una respuesta o salta este paso."
+    ],
+    "noTarget": [
+      "Youyi está fuera de alcance",
+      "Vuelve a intentarlo cuando le veas la cara entera."
+    ],
+    "noZoom": [
+      "El tamaño no ha cambiado",
+      "Gira la rueda hacia abajo sobre el personaje desbloqueado. El nuevo tamaño se guardará."
+    ]
+  },
+  "labels": {
+    "draft": "¿Hola?",
+    "A": "¡Pues claro! ¡Si me entendiste a la primera!",
+    "B": "Sí. ¿Youyi?"
+  }
+}

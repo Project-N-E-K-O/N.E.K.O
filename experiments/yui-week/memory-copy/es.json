@@ -1,0 +1,15 @@
+{
+  "before": "¡Hazme una foto!",
+  "after": "¡Hazte una foto conmigo!",
+  "title": "Práctica",
+  "memo": "Esta conversación es de ejemplo. Los cambios solo se aplican durante esta práctica.",
+  "captionA": "Uno para ti. Y los demás también.",
+  "captionB": "¡Íbamos a poner cara de fieras y ya nos estamos riendo otra vez!",
+  "download": "Foto con Lin Youyi.png",
+  "d11": {
+    "title": "Práctica con caramelos de fresa",
+    "original": "Te encantan los caramelos de fresa.",
+    "quote": "Caramelos de fresa que compré para Youyi.",
+    "correction": "Los caramelos de fresa los compré para Youyi."
+  }
+}

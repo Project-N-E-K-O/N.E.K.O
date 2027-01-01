@@ -1,0 +1,91 @@
+.yui15-d09-trip {
+    position: absolute;
+    top: clamp(28px, 11vh, 112px);
+    left: clamp(16px, 6vw, 120px);
+    width: min(420px, 87vw);
+    max-height: 57vh;
+    overflow: hidden;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 16px 16px 18px 27px;
+    background: radial-gradient(circle at 10px 10px, #9aafa963 2px, transparent 3px) left top / 18px 19px repeat-y,
+        linear-gradient(110deg, #fffef8, #fff8e5);
+    border: 1px solid #e2d8bb;
+    border-radius: 5px;
+    box-shadow: 0 3px #e9e3d2, 0 5px #d5cbae, 0 10px 26px #34516b29;
+    color: #294662;
+    transform: rotate(-1.2deg);
+    pointer-events: none;
+    user-select: none;
+    font-size: clamp(12px, min(1.95vw, 2.3vh), 16px);
+    line-height: 1.26;
+}
+.yui15-d09-trip figcaption {
+    position: relative;
+    margin-bottom: .5em;
+    font-size: 1.45em;
+    font-weight: 750;
+    padding-right: 84px;
+}
+.yui15-d09-trip figcaption::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 78px;
+    background: linear-gradient(-6deg, #70bfc2 22%, transparent 24%),
+        linear-gradient(7deg, #b3e0d9 28%, transparent 30%),
+        radial-gradient(circle at 65% 53%, #ffa875 9px, transparent 10px);
+}
+.yui15-d09-trip table {
+    width: 100%;
+    border-collapse: collapse;
+    font: inherit;
+    text-align: start;
+    color: inherit;
+}
+.yui15-d09-trip :is(th, td) {
+    text-align: start;
+    padding: .48em .38em;
+    white-space: pre-line;
+    border-bottom: 1px dashed #add1ca;
+}
+.yui15-d09-trip th {
+    color: #285e69;
+    background: #d6ede7;
+}
+.yui15-d09-trip :is(td, th):last-child {
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+    white-space: nowrap;
+}
+.yui15-d09-trip.yui15-d09-open tbody tr:first-child td:last-child {
+    color: #b04437;
+    font-weight: 800;
+    text-decoration: underline #ee9478 2px;
+    text-underline-offset: .2em;
+}
+.yui15-d09-trip:not(.yui15-d09-open) td:last-child {
+    color: transparent;
+    background: repeating-linear-gradient(40deg, #f7d591 0 6px, #ffe5ae 6px 12px);
+    text-decoration: none;
+}
+/* Share the opening with the framed actor. Once the native drag owns
+   the model, bring the itinerary inward and keep both edges available. */
+@media (min-width: 1152px) and (min-height: 600px) {
+    #yui15-guide[data-day="9"] .yui15-d09-trip {
+        left: 41.3%;
+        top: 14vh;
+        transform: translateX(-50%) rotate(-1.2deg);
+    }
+    #yui15-guide[data-day="9"][data-frame] .yui15-d09-trip {
+        left: 34.5%;
+        width: min(420px, 30vw);
+    }
+    #yui15-guide[data-day="9"][data-frame="right"] .yui15-d09-trip {
+        left: 65.5%;
+    }
+}
+@media (max-height: 480px) {
+    .yui15-d09-trip { top: 10px; padding-block: 6px; font-size: 12px; max-height: 72vh; }
+    .yui15-d09-trip :is(th, td) { padding-block: .2em; }
+}

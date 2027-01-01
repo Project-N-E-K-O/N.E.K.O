@@ -1,0 +1,23 @@
+{
+  "title": "Ten Seconds to Go",
+  "intro": "At 5:59 PM she sends two messages.\nYou want to keep this moment.\nTwo sample messages. You’ll see a preview without sending or downloading anything.",
+  "outro": "Choose Export from + in the chat bar. Select the messages you want and tap Export again. Check the preview before saving as a PNG.",
+  "steps": {
+    "export": [
+      "Choose Export at the top of chat or under +",
+      "Tap Select All, then Export on the selection bar. This stops at the preview."
+    ],
+    "miss": [
+      "Let’s skip the preview this time",
+      "I wasn't waiting for you to get off work.\nTen seconds to go."
+    ],
+    "choice": [
+      "Which one will you keep?",
+      "She keeps glancing at the clock."
+    ]
+  },
+  "labels": {
+    "both": "Nope. I’m keeping both lines.",
+    "count": "I’m counting down too."
+  }
+}

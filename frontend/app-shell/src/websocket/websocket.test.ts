@@ -128,7 +128,7 @@ function renderer(pathname: string, initSrc?: string, hostDoc?: Document) {
         Object.assign(host, { appState: state, appConst: { HEARTBEAT_INTERVAL: 20_000 } });
         init();
     }
-    return { host, registry, state, init, activate, listeners, order, events, fetch, intervals, timeouts, errors, loadInspection };
+    return { host, registry, state, init, activate, listeners, order, events, fetch, intervals, timeouts, errors, loadInspection, context };
 }
 
 function agentWarmupPage() {
@@ -1053,5 +1053,103 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(state.socket).toBe(live);
         expect([...timeouts.values()].some(timer => timer.delay === 3000)).toBe(false);
         expect(errors).not.toHaveBeenCalled();
+    });
+});
+
+describe('icebreaker speech handoff', () => {
+    function playback(delayed = false) {
+        const { host, state, activate, registry, timeouts, order, events, errors, context } = renderer('/');
+        // The grace timer uses window.setTimeout, but clearTimeout is a VM global.
+        Object.assign(host, { setTimeout: context.setTimeout });
+        context.localStorage = { getItem: () => null };
+        const stop = vi.fn();
+        const slot = Object.assign(state, {
+            assistantTurnId: 'current' as string | null,
+            assistantSpeechActiveTurnId: delayed ? null : 'current',
+            assistantTurnCompletedId: delayed ? 'current' : null,
+            scheduledSources: [{ _nekoAssistantTurnId: 'queued', stop }],
+            pendingAudioChunkMetaQueue: [], incomingAudioBlobQueue: [], audioBufferQueue: [],
+            interruptedSpeechId: null as string | null,
+            incomingAudioEpoch: 0, pendingDecoderReset: false,
+        });
+        activate();
+        registry.initDomain('app-audio-playback');
+        host.connectWebSocket();
+        const activity = (extra: object) => state.socket!.deliver({
+            type: 'user_activity', interrupted_speech_id: 'old-speech', ...extra,
+        });
+        const cancels = () => events.filter((_, i) => order[i] === 'neko-assistant-speech-cancel');
+        function expire() {
+            const timers = [...timeouts.entries()].filter(([, timer]) => timer.delay === 700);
+            expect(timers).toHaveLength(1);
+            const [id, timer] = timers[0];
+            timeouts.delete(id);
+            timer.fn();
+        }
+        return { slot, stop, activity, cancels, expire, errors };
+    }
+
+    it.each([false, true])('scopes the request to the handoff and its queue clear (delayed=%s)', delayed => {
+        const { slot, stop, activity, cancels, expire, errors } = playback(delayed);
+        activity({ icebreaker_request_id: 'icebreaker-tts-1' });
+        if (delayed) {
+            expect(cancels()).toEqual([]);
+            expect(stop).not.toHaveBeenCalled();
+            expire();
+        }
+        expect(errors).not.toHaveBeenCalled();
+        expect(cancels()).toEqual([
+            expect.objectContaining({ source: delayed ? 'user_activity_delayed' : 'user_activity',
+                turnId: 'current', icebreakerRequestId: 'icebreaker-tts-1' }),
+            expect.objectContaining({ source: 'clear_audio_queue_without_decoder_reset',
+                turnId: 'queued', icebreakerRequestId: 'icebreaker-tts-1' }),
+        ]);
+        expect(stop).toHaveBeenCalledOnce();
+        expect(slot.scheduledSources).toHaveLength(0);
+        expect(slot.assistantTurnId).toBeNull();
+        expect(slot.interruptedSpeechId).toBe('old-speech');
+        expect(slot.pendingDecoderReset).toBe(true);
+
+        slot.scheduledSources.push({ _nekoAssistantTurnId: 'next', stop });
+        activity({ request_id: 'ordinary' });
+        expect(cancels()).toHaveLength(4);
+        for (const event of cancels().slice(2)) expect(event).not.toHaveProperty('icebreakerRequestId');
+    });
+
+    it('a handoff without a current turn or queued audio does not manufacture a second cancel', () => {
+        const { slot, activity, cancels, errors } = playback();
+        slot.assistantTurnId = null;
+        slot.assistantSpeechActiveTurnId = null;
+        slot.scheduledSources.length = 0;
+        activity({ icebreaker_request_id: 'icebreaker-tts-2' });
+        expect(errors).not.toHaveBeenCalled();
+        expect(cancels()).toEqual([
+            expect.objectContaining({ source: 'user_activity', icebreakerRequestId: 'icebreaker-tts-2' }),
+        ]);
+        expect(cancels()[0]).not.toHaveProperty('turnId');
+    });
+
+    it.each([undefined, 'replacement'])('a newer activity uses only its own request id (%s)', id => {
+        const { activity, cancels, expire } = playback(true);
+        activity({ icebreaker_request_id: 'replaced' });
+        activity({ icebreaker_request_id: id });
+        expire();
+        expect(cancels()).toHaveLength(2);
+        for (const event of cancels()) {
+            if (id) expect(event).toHaveProperty('icebreakerRequestId', id);
+            else expect(event).not.toHaveProperty('icebreakerRequestId');
+        }
+    });
+
+    it('a resumed turn suppresses the delayed cancellation and its handoff marker', () => {
+        const { slot, activity, cancels, expire, stop } = playback(true);
+        activity({ icebreaker_request_id: 'resumed' });
+        slot.assistantSpeechActiveTurnId = 'current';
+        expire();
+        expect(cancels()).toEqual([]);
+        expect(stop).not.toHaveBeenCalled();
+        activity({ icebreaker_request_id: { id: 'malformed' } });
+        expect(cancels()).toHaveLength(2);
+        for (const event of cancels()) expect(event).not.toHaveProperty('icebreakerRequestId');
     });
 });

@@ -1,0 +1,16 @@
+{
+  "intro": "Youyi quiere una piruleta en su tarjeta.\nElige la pegatina y prueba «{variant}».",
+  "note": "Empieza en «{card}» → «{edit}». Aquí la pegatina se coloca sola y tu tarjeta real queda intacta.",
+  "begin": "Pegar la piruleta",
+  "sugar": "Elige la piruleta rosa",
+  "sugarNote": "Se colocará junto a su boca. En el editor puedes arrastrarla donde quieras.",
+  "change": "Pulsa «{variant}»",
+  "changeNote": "¿Cómo quedará la piruleta?",
+  "choice": "¿Qué le respondes?",
+  "choiceNote": "Elige una respuesta. A ver cuánto aguanta.",
+  "second": "Vuelve a pulsar «{variant}»",
+  "secondNote": "Así volverá a estar entera.",
+  "endA": "¡Vuelve a estar entera! ¿Cuánto durará?",
+  "endB": "La firma de Youyi es un mordisco",
+  "finish": "En «{card}», elige a {name} y pulsa «{edit}». Selecciona la piruleta y pulsa «{variant}». Si te gusta, pulsa «{save}»."
+}

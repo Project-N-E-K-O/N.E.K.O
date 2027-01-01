@@ -1,0 +1,16 @@
+{
+  "intro": "悠怡想在角色卡上貼顆糖。\n幫她挑張貼紙，再試試「{variant}」。",
+  "note": "從「{card} → {edit}」開始。練習時會自動放好貼紙，不會更動你的卡面。",
+  "begin": "貼顆糖",
+  "sugar": "選粉紅色的棒棒糖",
+  "sugarNote": "這次會自動貼到嘴邊。平常可以自己拖曳貼紙。",
+  "change": "點一下「{variant}」",
+  "changeNote": "看看這顆糖還能變成什麼樣子。",
+  "choice": "你會怎麼回？",
+  "choiceNote": "選一句，看她還能忍多久。",
+  "second": "再點一次「{variant}」",
+  "secondNote": "讓糖變回完整的樣子。",
+  "endA": "糖變回來了。能撐幾秒呢？",
+  "endB": "悠怡的專屬齒痕",
+  "finish": "在「{card}」選取{name}，點「{edit}」。選取棒棒糖貼紙後點「{variant}」，滿意了再點「{save}」。"
+}

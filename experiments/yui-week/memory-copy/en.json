@@ -1,0 +1,15 @@
+{
+  "before": "Take a photo for me!",
+  "after": "Take a photo with me!",
+  "title": "Practice",
+  "memo": "This is a sample conversation. Your edits only apply to this practice session.",
+  "captionA": "One for you. Oh, and the rest are yours too.",
+  "captionB": "We were going to look fierce. Why are we smiling again?",
+  "download": "Photo with Lin Youyi.png",
+  "d11": {
+    "title": "Strawberry candy practice",
+    "original": "You love strawberry candy.",
+    "quote": "Strawberry candy I bought for Youyi.",
+    "correction": "I bought the strawberry candy for Youyi."
+  }
+}

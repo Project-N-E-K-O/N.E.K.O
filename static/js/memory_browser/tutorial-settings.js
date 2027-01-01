@@ -10,7 +10,7 @@
         }
 
         function getTutorialHomeAllResetSuccessMessage() {
-            const fallback = '已重置主页 7 天新手教程，请重新加载 Neko 后从第 1 天开始。';
+            const fallback = '十五天教程已重置。刷新主页即可从第 1 天开始。';
             if (!window.t || typeof window.t !== 'function') {
                 return fallback;
             }
@@ -18,12 +18,16 @@
             return translated && translated !== 'memory.tutorialHomeAllResetSuccess' ? translated : fallback;
         }
 
-        // 七颗数字前后的那两个字，取自同一句「第 N 天」：数字前面的和后面的，哪边没有就空着（英文是「Day 1」，后面没有）
+        // 日期按钮前后的那两个字，取自同一句「第 N 天」：数字前面的和后面的，哪边没有就空着（英文是「Day 1」，后面没有）
         function syncTutorialDayLabels() {
             const panel = document.getElementById('memory-guide-panel');
             if (!panel) return;
             panel.querySelectorAll('[data-tutorial-day]').forEach(function (button) {
-                button.setAttribute('aria-label', getTutorialDayLabel(Number(button.dataset.tutorialDay)));
+                const day = Number(button.dataset.tutorialDay);
+                const title = translate('tutorial15.days.d' + day, '');
+                const label = [getTutorialDayLabel(day), title].filter(Boolean).join(' · ');
+                button.setAttribute('aria-label', label);
+                button.title = label;
             });
             const around = getTutorialDayLabel('#').split('#');
             panel.querySelector('[data-tutorial-day-before]').textContent = (around[0] || '').trim();
@@ -61,7 +65,7 @@
             days.inert = !open;
         }
 
-        // 「新手引导」面板：一页一行。data-tutorial-reset 写着重看的是哪一种：all 全部、home-all 七天从头、home-day 其中一天、
+        // 「新手引导」面板：一页一行。data-tutorial-reset 写着重看的是哪一种：all 全部、home-all 十五天从头、home-day 其中一天、
         // click 点击引导、current_personality 重新选性格，别的是各页自己的引导（值就是那一页的名字）。
         function initTutorialGuide() {
             const panel = document.getElementById('memory-guide-panel');
@@ -112,6 +116,13 @@
                 }
             }
             if (selection.type === 'home-day') {
+                if (window.NekoYui15Schedule) {
+                    await window.NekoYui15Schedule.requestReplay(selection.day);
+                    await syncSevenDayChoice();
+                    await showTutorialResetNotice(translate('tutorial.reset.daySuccess',
+                        '已安排重播第 {{day}} 天，刷新主页即可开始。', { day: selection.day }));
+                    return;
+                }
                 if (window.AvatarFloatingGuideReset && typeof window.AvatarFloatingGuideReset.resetAvatarFloatingGuideDay === 'function') {
                     await window.AvatarFloatingGuideReset.resetAvatarFloatingGuideDay(selection.day, {
                         source: 'memory_browser_reset_select',
@@ -143,7 +154,7 @@
                 return;
             }
             if (selection.type === 'page' && typeof window.resetTutorialForPage === 'function') {
-                if (selection.pageKey === 'all') {
+                if (selection.pageKey === 'all' && !window.NekoYui15Schedule) {
                     if (window.AvatarFloatingGuideReset && typeof window.AvatarFloatingGuideReset.resetAllAvatarFloatingGuideDays === 'function') {
                         await window.AvatarFloatingGuideReset.resetAllAvatarFloatingGuideDays({
                             source: 'memory_browser_reset_all',
@@ -165,7 +176,7 @@
             try {
                 const choice = await window.NekoTutorialReactivation.open(commitTutorialReactivation);
                 if (choice) await showTutorialResetNotice(choice === 'click'
-                    ? translate('clickGuide.resetSuccess', '点击引导已重置，刷新主页即可开始。七天教程进度保持不变。')
+                    ? translate('clickGuide.resetSuccess', '点击引导已重置，刷新主页即可开始。十五天教程进度保持不变。')
                     : getTutorialHomeAllResetSuccessMessage());
             } catch (error) {
                 console.error('[MemoryBrowser] Click guide reset failed:', error);
@@ -200,7 +211,7 @@
             try {
                 await commitTutorialReactivation('click');
                 await showTutorialResetNotice(
-                    translate('clickGuide.resetSuccess', '点击引导已重置，刷新主页即可开始。七天教程进度保持不变。')
+                    translate('clickGuide.resetSuccess', '点击引导已重置，刷新主页即可开始。十五天教程进度保持不变。')
                 );
             } catch (error) {
                 console.error('[MemoryBrowser] Click guide reset failed:', error);

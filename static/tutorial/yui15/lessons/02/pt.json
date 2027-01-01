@@ -1,0 +1,65 @@
+{
+  "title": "Leitura de mente",
+  "intro": "Veja as regras no histórico, faça um carinho na cabeça da Yui e responda com “Ideias”. Aqui só aparecem mensagens de treino.",
+  "outro": "Sem saber o que dizer? Abra “Ideias”. Numa conversa normal, a resposta é enviada assim que você escolhe.",
+  "steps": {
+    "openHistory": [
+      "Clique na barra azul pra abrir o histórico",
+      "Leia as duas mensagens que ela acabou de mandar."
+    ],
+    "foldHistory": [
+      "Clique na barra azul pra fechar o histórico",
+      "Agora é sua vez."
+    ],
+    "toolMenu": [
+      "Abra “+” ou o menu de itens",
+      "Procure uma patinha."
+    ],
+    "paw": [
+      "Pegue a “Pata de gato”",
+      "Pense numa frase, sem digitar."
+    ],
+    "pet": [
+      "Dê um toque no alto da cabeça dela",
+      "Use a patinha. Será que a Yui vai adivinhar?"
+    ],
+    "againPet": [
+      "Mais um carinho?",
+      "Clique na patinha de novo pra soltá-la."
+    ],
+    "pawDrop": [
+      "Vamos ver se ela acerta",
+      "Clique na patinha de novo pra soltá-la."
+    ],
+    "inspire": [
+      "Clique em “Ideias” pra ver as respostas",
+      "Fora do ensaio, escolher uma resposta já envia a mensagem."
+    ],
+    "choice": [
+      "Ela acertou?",
+      "Escolha uma resposta."
+    ],
+    "mindRule": [
+      "Pense numa frase",
+      "Não digite nada. Ouça o palpite da Yui."
+    ],
+    "noTarget": [
+      "A Yui está fora de alcance",
+      "Tente de novo quando o rosto dela estiver todo visível."
+    ],
+    "readRules": [
+      "Duas regras pra ler pensamentos",
+      "Se você fizer carinho na minha cabeça, eu consigo ler seus pensamentos. Não fala! Deixa eu adivinhar!"
+    ],
+    "inspireFull": [
+      "Clique em “Modo GalGame” pra ver as respostas",
+      "Fora do ensaio, escolher uma resposta já envia a mensagem."
+    ]
+  },
+  "labels": {
+    "mind": "Se você fizer carinho na minha cabeça, eu consigo ler seus pensamentos.",
+    "guess": "Não fala! Deixa eu adivinhar!",
+    "A": "Era você que tava pensando nisso, né?",
+    "B": "Adivinha o que eu tô pensando agora."
+  }
+}

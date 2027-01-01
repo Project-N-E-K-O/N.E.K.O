@@ -1,0 +1,12 @@
+{
+  "water": "물 마시기 알림",
+  "waterDescription": "정해 둔 시간에 물을 마시도록 알려 줘요",
+  "helper": "생활 도우미",
+  "helperDescription": "일기 예보, 여행 팁, 주변 명소를 안내해요",
+  "task": "연습 · 물 마시기 알림 30개 쓰기",
+  "line": "첫 문장　존경하는 물컵님, 물을…",
+  "powerFrame": "냥파워 · 오프라인 연습",
+  "powerError": "냥파워가 준비되지 않았어요",
+  "hudFrame": "냥파워 작업 창 · 연습",
+  "hudError": "작업 창을 불러오지 못했어요"
+}

@@ -1,0 +1,81 @@
+.yui15-d06-practice {
+    position: fixed;
+    inset: 0 auto auto 0;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+    user-select: none;
+    --nkh-refract: var(--nk-menu-refract-opacity, 0);
+    --nkh-seat-glass: var(--nk-orb-glass, var(--nk-sky-a));
+    --nkh-seat-edge: var(--nk-orb-edge-line, var(--nk-line-strong));
+}
+
+/* Keep the real row action accessible on touch. No global HUD selectors. */
+.yui15-d06-practice .nkh-row .nkh-stop { opacity: 1; pointer-events: auto; }
+.yui15-d06-practice .nkh-foot { display: none; }
+
+.yui15-d06-mug {
+    position: fixed;
+    left: 35%;
+    top: 49%;
+    width: clamp(48px, 6.5vw, 84px);
+    aspect-ratio: 1.06;
+    pointer-events: none;
+    border: 3px solid #f6fdff;
+    border-radius: 42% 42% 30% 30% / 13% 13% 27% 27%;
+    box-sizing: border-box;
+    background:
+        radial-gradient(ellipse 5% 6% at 32% 47%, #fff 96%, transparent),
+        radial-gradient(ellipse 5% 6% at 44% 39%, #fff 96%, transparent),
+        radial-gradient(ellipse 5% 6% at 56% 39%, #fff 96%, transparent),
+        radial-gradient(ellipse 5% 6% at 68% 47%, #fff 96%, transparent),
+        radial-gradient(ellipse 15% 11% at 50% 59%, #fff 96%, transparent),
+        linear-gradient(102deg, #fff6 12%, transparent 25% 61%, #6283ac44),
+        linear-gradient(#c2ecfc, #76c4e5 61%, #548bc4);
+    box-shadow: inset 3px -7px 10px #21589730, 0 7px 14px #253b7938, 0 0 0 1px #77a0b9;
+    transition: transform .42s ease;
+}
+.yui15-d06-mug::after {
+    content: "";
+    position: absolute;
+    inset: -4% -2% auto;
+    height: 17%;
+    border-radius: 50%;
+    border: 3px solid #fafdff;
+    background: linear-gradient(175deg, #4386ac, #afe6f7 65%, #73c6e8);
+    box-shadow: 0 2px 2px #55768e40;
+}
+
+/* Keep the cup above the five buttons. Its rim meets the approaching
+   actor only on the sip, with the handle facing the actor on either side. */
+#yui15-guide[data-frame] .yui15-d06-mug {
+    left: 35%;
+    top: 35.5%;
+    width: clamp(42px, min(6vw, 8vh), 84px);
+    translate: -50% -50%;
+}
+#yui15-guide[data-frame="right"] .yui15-d06-mug {
+    left: 65%;
+    scale: -1 1;
+}
+#yui15-guide[data-frame] .yui15-d06-toast { transform: translate(5.3vw, -3vh) rotate(-10deg); }
+#yui15-guide[data-frame] .yui15-d06-sip { transform: translate(10vw, 4.6vh) rotate(-32deg); }
+
+.yui15-d06-mug::before {
+    content: "";
+    position: absolute;
+    top: 18%;
+    left: 100%;
+    width: 29%;
+    height: 43%;
+    border: 5px solid #fff;
+    border-left: 0;
+    border-radius: 0 60% 60% 0;
+    box-shadow: 2px 3px 3px #26588440, inset 1px 2px 1px #29435b50;
+}
+
+.yui15-d06-toast { transform: translate(5vw, -8vh) rotate(-10deg); }
+.yui15-d06-sip { transform: translate(7vw, -7vh) rotate(-32deg); }
+@media (prefers-reduced-motion: reduce) {
+    .yui15-d06-mug { transition: none; }
+}

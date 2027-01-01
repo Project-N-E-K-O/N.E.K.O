@@ -1,0 +1,11 @@
+@media (min-width: 1680px) {
+    #yui15-guide[data-day="10"][data-card-window] .y15-panel {
+        max-width: clamp(176px, 50vw - 664px, 364px);
+    }
+    #yui15-guide[data-day="10"][data-card-window] .y15-caption {
+        /* The usual toolbar measurement cannot see another native window.
+           Cap long lines at the exposed shoulder of the speaker. */
+        max-inline-size: clamp(174px, min(12vw, 50vw - 700px), 330px) !important;
+        font-size: clamp(17px, 1.13vw, 22px);
+    }
+}

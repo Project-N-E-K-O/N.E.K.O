@@ -301,8 +301,8 @@ class Pipeline:
             exclude_freshness_bundles=excluded_freshness,
         )
         if outputs_missing and validation.ok:
-            return frontend_mod.synthetic_missing_outputs_report(repo)
-        return validation
+            validation = frontend_mod.synthetic_missing_outputs_report(repo)
+        return frontend_mod.check_tutorial_audio(validation)
 
     def _enforce_unserved_dev_bundles(
         self,

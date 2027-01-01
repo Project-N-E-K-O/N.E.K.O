@@ -666,6 +666,10 @@ function createHostHarness(options = {}) {
   chatHostContext(ctx, I);
   runMigratedPartInContext(GEOMETRY_PATH, ctx, { repoRoot: ROOT }).initGeometryAndMessages();
   runMigratedPartInContext(ACTIONS_PATH, ctx, { repoRoot: ROOT }).initMessageBundleActionsAndPrompts();
+  if (options.withDock) {
+    runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', ctx, { repoRoot: ROOT })
+      .initMinimizeAndIdleDock();
+  }
 
   // Bind public host methods the same way resize-drag-and-api.js does so tests can call either I.* or host.*.
   Object.assign(windowObj.reactChatWindowHost, {
@@ -2524,6 +2528,32 @@ test('R4 Arch Finding & pc=4958882766: host restoreSwitchSnapshot blocks GalGame
   h.host.restoreSwitchSnapshot(completedSnap, { rescheduleGalgame: true });
   await flushMicrotasks();
   assert.equal(refetchCalls, 1, 'completed assistant turn must reschedule GalGame cleanly');
+});
+
+test('reopening ordinary chat refetches options, but practice blocks even a pending refetch', async () => {
+  const { I, domById, rootEl } = createHostHarness({ withDock: true });
+  const id = 'react-chat-window-root';
+  I.state.galgameModeEnabled = true;
+  I.getOverlay = () => ({ hidden: false });
+  let fetches = 0;
+  I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => { fetches++; };
+  domById.delete(id);
+  I.refetchGalgameOptionsAfterOpen();
+  await flushMicrotasks();
+  assert.equal(fetches, 1, 'ordinary host can refetch before mounting');
+
+  I.refetchGalgameOptionsAfterOpen();
+  domById.set(id, { hasAttribute: key => key === 'data-yui15-practice' });
+  await flushMicrotasks();
+  assert.equal(fetches, 1, 'practice started while the assistant bubbles were draining');
+
+  I.refetchGalgameOptionsAfterOpen();
+  domById.set(id, rootEl);
+  await flushMicrotasks();
+  assert.equal(fetches, 1, 'a practice open must not enqueue an ordinary refetch');
+  I.refetchGalgameOptionsAfterOpen();
+  await flushMicrotasks();
+  assert.equal(fetches, 2, 'ordinary chat can refetch again after practice');
 });
 
 test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifecycle so refetchGalgameOptionsAfterOpen unblocks while will_retry preserves in-flight state', async () => {

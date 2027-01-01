@@ -1,0 +1,8 @@
+{# Both pages receive the curtain. Only the pet owns the scene and its cover. #}
+{% if tutorial_encounter|default(false) %}
+{% if not encounter_chat_only|default(false) %}
+<link rel="stylesheet" href="/static/tutorial/encounter-host.css?v={{ static_asset_version }}">
+<script src="/static/tutorial/yui15/cover.js?v={{ static_asset_version }}"></script>
+{% endif %}
+<script src="/static/tutorial/encounter-host.js?v={{ static_asset_version }}"{% if encounter_chat_only|default(false) %} defer{% endif %}></script>
+{% endif %}
