@@ -40,7 +40,7 @@ node experiments/yui-week/extract-app.cjs --check --decode
 node experiments/yui-week/extract-app.cjs --write-seat --seat "$kit/seat" --decode
 ```
 
-更换配音后，先核对生成的对白、逐句试听并检查字幕和口型。人工审核通过后，显式运行 `uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py --pack` 更新源包，随后用 `uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py --check` 只读校验。普通构建不会将本地改动写回源包。
+**先打包，再构建。** 构建或开发启动器触发的补构建会用已提交的语音包覆盖 `static/` 中尚未打包的录音。试听新录音时请保留母带，直接核对导出的文件、字幕和口型。人工审核通过后，先运行 `uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py --pack` 更新源包，随后用 `uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py --check` 只读校验。检查通过后再构建应用，提交时一并带上改动的语言包、清单和对白。
 
 重新选音时，可用 `node experiments/yui-week/extract-app.cjs --review-seat --seat "$kit/seat"` 将候选签名输出到终端。逐句试听并核对字幕、情绪和口型，确认后再把输出以 UTF-8 保存为 `experiments/yui-week/dub/seat-signatures.json`。使用已审归档重建时直接沿用仓库签名。
 

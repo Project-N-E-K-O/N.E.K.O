@@ -43,7 +43,7 @@
 
 应用里的《雨还没停？》在 `static/tutorial/encounter/` 下。它直接使用已有的悠怡模型、Cubism、PIXI 和本地最新的 React 聊天组件。练习用的选择框在单独的 iframe 中运行，不连接聊天服务。每次只加载所选语种的 12 段配音。完整离线试玩包继续支持无需启动应用的文件播放。
 
-在仓库根目录运行 `node experiments/yui-everyday/build-app.cjs --check`。这会检查八语字幕、口型帧、MP3 帧与校验码、解码采样数和页面是否一致，无需安装 FFmpeg。去掉 `--check` 可以重建应用页，直接复用仓库里的 MP3。安装 FFmpeg 后加上 `--check --decode`，还会逐句解码，按每 800 个采样点核对一帧口型音量。
+新检出时，在仓库根目录运行 `uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py` 解包，再运行 `node experiments/yui-everyday/build-app.cjs --check`。这会检查八语字幕、口型帧、MP3 帧与校验码、解码采样数和页面是否一致，无需安装 FFmpeg。去掉 `--check` 可以重建应用页，直接复用已解包的配音。安装 FFmpeg 后加上 `--check --decode`，还会逐句解码，按每 800 个采样点核对一帧口型音量。
 
 从已授权的本地母带归档 `yui-voices-masters.zip` 导入时，使用带有 libmp3lame 的 FFmpeg，无需联网或调用语音合成服务。在仓库根目录运行，将 `$kit` 改为实际解压目录。第一条构建命令重新编码并对照现有 96 条配音，不写应用目录。第二条命令只在候选目录生成声音文件。
 
@@ -55,7 +55,7 @@ node experiments/yui-everyday/build-app.cjs --voices "$kit/encounter/voices" --m
 
 `--voices` 直接指向存放八份 `<语言>.js` 的目录，每份只需终章 1501 至 1512 的 128 kbps 原声。沙发藏糖的 1601 至 1606 由前两周的导入器从 `seat/` 单独读取。母带目录也可用 `YUI_AUDIO_MASTERS` 指定。每句母带为 `masters/<语言>/3-<编号>.wav`，使用已裁切并调好响度的 48 kHz 单声道浮点 PCM。构建时用母带目录上一级的 `manifest.json` 核对台词、采样数、原声保留标记 `keepOriginal` 及输入文件的 SHA-256。
 
-每种语言的 1510 和 1511 保留原始 128 kbps MP3 和口型帧，另外十句从 PCM 母带直接编码为 96 kbps MP3。口型音量根据成品重新计算，沿用原有音高、情绪与字幕时间。验收后省略 `--out` 即可输出到应用目录。只更新或核验八份声音文件时加 `--voices-only`，舞台页保持不变。联测说明见 `tests/frontend/tutorial_encounter/README.md`。
+每种语言的 1510 和 1511 保留原始 128 kbps MP3 和口型帧，另外十句从 PCM 母带直接编码为 96 kbps MP3。口型音量根据成品重新计算，沿用原有音高、情绪与字幕时间。验收后省略 `--out` 即可输出到应用目录。此时先运行 `uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py --pack`，再构建或启动开发环境。否则补构建会用旧包覆盖未打包的录音。只更新或核验八份声音文件时加 `--voices-only`，舞台页保持不变。联测说明见 `tests/frontend/tutorial_encounter/README.md`。
 
 ## 制作和复验
 

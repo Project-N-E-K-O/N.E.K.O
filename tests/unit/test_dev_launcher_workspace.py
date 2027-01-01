@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import maintain_local
+from scripts import maintain_local, tutorial_audio
 from scripts.dev_launcher import frontend
 from scripts.dev_launcher.config import FrontendConfig, LauncherConfig, RepoConfig
 from scripts.dev_launcher.logbus import LogBus
@@ -181,6 +181,41 @@ def test_shared_lock_and_all_manifests_invalidate_static_siblings(workspace):
     plan = pipeline._plan_work([f"{PLUGIN}/src/view.vue"])
     assert not plan.frontend and plan.node_projects == ()
     assert plan.deferred_build_projects == (PLUGIN,)
+
+
+def test_manual_voice_pack_update_requires_a_build_even_with_empty_diff(workspace, monkeypatch):
+    monkeypatch.setattr(tutorial_audio, "LANGUAGES", ("es",))
+    static = workspace / "static"
+    packs = workspace / "assets/tutorial-audio"
+    _write(static / "tutorial/yui15/dialogue/es.json", {"1-101": {}})
+    for name in tutorial_audio.inventory(static)["es"]:
+        path = static / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"voice A")
+    tutorial_audio.prepare(static, packs, pack=True)
+
+    pipeline = Pipeline(_config(workspace), LogBus())
+    monkeypatch.setattr(frontend, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend, "validate_frontend_bundles",
+                        lambda repo, **kwargs: frontend.BundleValidationReport(root=repo))
+    assert not pipeline._plan_work([]).frontend
+    assert pipeline._validate_served_bundles().ok
+
+    # A pull outside the launcher changes only the source archive and manifest.
+    clip = static / "assets/tutorial/yui15/es/1-101.mp3"
+    clip.write_bytes(b"voice B")
+    tutorial_audio.prepare(static, packs, pack=True)
+    clip.write_bytes(b"voice A")
+    stale = pipeline._validate_served_bundles()
+    assert stale.has_stale_bundles and stale.issues[0].bundle == "tutorial-audio"
+    assert clip.read_bytes() == b"voice A"  # Preflight, including dry-run, stays read-only.
+    assert tutorial_audio.prepare(static, packs) == 1
+    assert clip.read_bytes() == b"voice B"
+    assert pipeline._validate_served_bundles().ok
+
+    (packs / "es.tar.gz").write_bytes(b"broken")
+    assert "checksum mismatch" in pipeline._validate_served_bundles().issues[0].summary
+    assert clip.read_bytes() == b"voice B"
 
 
 def test_failed_shared_install_persists_once_then_retries_on_next_launch(workspace, monkeypatch):

@@ -83,10 +83,15 @@ function loadDirectorWindow(guides) {
 function readAudioDurationMs(audioPath, ffprobeCommand) {
     const output = execFileSync(
         ffprobeCommand,
-        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', audioPath],
+        // Some ffprobe versions include MP3 encoder delay and trailing padding
+        // in format.duration. Count the samples that actually reach playback.
+        ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate:frame=nb_samples',
+            '-of', 'json', audioPath],
         { encoding: 'utf8' }
     );
-    return Math.round(Number(output.trim()) * 1000);
+    const { streams, frames } = JSON.parse(output);
+    const samples = frames.reduce((sum, frame) => sum + Number(frame.nb_samples), 0);
+    return Math.round(samples * 1000 / Number(streams[0].sample_rate));
 }
 
 function resolveFfprobeCommand() {

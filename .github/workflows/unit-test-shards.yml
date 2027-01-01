@@ -247,8 +247,11 @@ jobs:
 
       # This job runs the Node tests without the normal frontend build.
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - name: Verify and unpack tutorial audio
-        run: uv run --no-project python -I -X utf8 scripts/tutorial_audio.py
+      - name: Verify tutorial audio against the shipped dialogue
+        run: |
+          uv run --no-project python -I -X utf8 scripts/tutorial_audio.py
+          node experiments/yui-week/extract-app.cjs --check
+          node experiments/yui-everyday/build-app.cjs --check --voices-only
 
       - name: Run frontend contract tests
         run: |
