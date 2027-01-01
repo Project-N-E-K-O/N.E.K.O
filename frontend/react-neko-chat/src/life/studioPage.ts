@@ -30,8 +30,14 @@ export function createStudioPage() {
   let revealed: Card | undefined;
   const listeners = new Set<() => void>();
 
-  function publish(next: State) {
-    if (next.card !== state.card) revealed = undefined;
+  function publish(next: Omit<State, 'card'>, card: Card | null = state.card ?? null) {
+    // Visibility is independent of the refresh request, including its timeout.
+    // Only another explicit action or a change of subject retires the old card.
+    if (card && card === state.card && (
+      next.view?.lanlan_name !== state.view?.lanlan_name || next.view?.revision !== card.revision
+      || next.view.work?.key !== state.view?.work?.key || (next.request && next.request.action.op !== 'sync')
+    )) card = null;
+    if (card !== state.card) revealed = undefined;
     if (next.request?.action !== state.request?.action) {
       window.clearTimeout(timer);
       if (next.request) {
@@ -41,7 +47,7 @@ export function createStudioPage() {
         }, 15000);
       }
     }
-    state = next;
+    state = { ...next, card: card ?? undefined };
     listeners.forEach(listener => listener());
   }
 
@@ -54,7 +60,7 @@ export function createStudioPage() {
 
   function receive() {
     const view = snapshot();
-    const { request, card } = state;
+    const { request } = state;
     if (view === state.view) return;
     if (!view || view.lanlan_name !== state.view?.lanlan_name) {
       ambiguousWork = false;
@@ -64,7 +70,7 @@ export function createStudioPage() {
     const archive = view.can_browse_archive && state.archive?.revision === view.revision ? state.archive : undefined;
     if (!request) {
       if (view.op === 'work') ambiguousWork = false;
-      publish({ ...state, view, archive, card: card?.revision === view.revision ? card : undefined });
+      publish({ ...state, view, archive });
       return;
     }
     const { action, from, interrupt } = request;
@@ -105,7 +111,7 @@ export function createStudioPage() {
       if (view.archive === undefined) publish({ view, archive, error: 'unavailable' });
       else publish({ view, archive: { revision: view.revision, entry: view.archive } });
     } else if (view.request_id && action.op.startsWith('show_')) {
-      publish({ view, card: { id: view.request_id, revision: view.revision } });
+      publish({ view }, { id: view.request_id, revision: view.revision });
     } else {
       publish({ view });
     }
@@ -147,7 +153,7 @@ export function createStudioPage() {
     },
     opened(card: Card) {
       if (state.card !== card || !state.view) return;
-      if (send(state.view, { op: 'opened', request_id: card.id })) publish({ ...state, card: undefined });
+      if (send(state.view, { op: 'opened', request_id: card.id })) publish(state, null);
     },
   };
 }
