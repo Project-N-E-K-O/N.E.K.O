@@ -1,4 +1,4 @@
-import type { LifeSnapshot } from '@neko/shared-contracts';
+import type { LifeMemoryArticle, LifeSnapshot } from '@neko/shared-contracts';
 import type { ChatSocket, WebSocketEnvironment, WsFrame } from './types';
 
 // The renderer can mount after the handshake. Keep only this socket's last
@@ -7,6 +7,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     let owner: ChatSocket | null = null;
     let current: LifeSnapshot | null = null;
     let undisplayed: string | null = null;
+    let memoryRequest: { id: string; revision: string; closed: boolean } | null = null;
     const pendingHandback = new WeakMap<ChatSocket, string>();
     const lastHandback = new WeakMap<ChatSocket, string>();
 
@@ -19,6 +20,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     function reset() {
         owner = null;
         undisplayed = null;
+        memoryRequest = null;
         if (current) publish(null);
     }
 
@@ -57,12 +59,19 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
 
     function handback(socket: ChatSocket, id: unknown) {
         if (socket !== S.socket || typeof id !== 'string' || !id || lastHandback.get(socket) === id) return;
+        memoryRequest = null;
         pendingHandback.set(socket, id);
         refreshAfterVisit();
     }
 
     // A failed preflight keeps the original socket, so it has no new onopen.
     window.addEventListener('neko-character-switch-settled', refreshAfterVisit);
+    window.addEventListener('neko-visit-status-change', () => {
+        if (window.nekoVisitChat?.isActive?.()) memoryRequest = null;
+    });
+    window.addEventListener('neko:life-memory-closed', (event: CustomEvent) => {
+        if (memoryRequest && event.detail?.memory_request === memoryRequest.id) memoryRequest.closed = true;
+    });
 
     function receive(frame: WsFrame<'life_surface'>, socket: ChatSocket) {
         if (!active(socket) || character() !== frame.lanlan_name) return;
@@ -70,8 +79,30 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
             reset();
             return;
         }
+        // The original belongs to one open panel. Never publish it into the
+        // role snapshot, including on a late reply to a previous request.
+        const { article, ...snapshot } = frame as LifeSnapshot & { article?: LifeMemoryArticle | null };
+        if (snapshot.op === 'show_source') {
+            if (!memoryRequest || snapshot.memory_request !== memoryRequest.id || socket !== owner) return;
+            const { closed, revision: requested } = memoryRequest;
+            memoryRequest = null;
+            if (S.isSwitchingCatgirl || window.nekoVisitChat?.isActive?.()) return;
+            // An intervening push retires the article, not the request's
+            // final desk update. Never roll back to the originally requested revision.
+            if (current?.revision !== requested && snapshot.revision === requested) return;
+            if (closed || snapshot.revision !== requested) {
+                delete snapshot.op;
+                delete snapshot.result;
+                delete snapshot.memory_request;
+            } else if (snapshot.result === 'ok' && article !== undefined) {
+                const { memory_request, revision, lanlan_name } = snapshot;
+                window.dispatchEvent(new CustomEvent('neko:life-memory', {
+                    detail: { memory_request, revision, lanlan_name, article },
+                }));
+            }
+        }
+        if (socket !== owner || snapshot.lanlan_name !== current?.lanlan_name) memoryRequest = null;
         owner = socket;
-        const snapshot = frame as LifeSnapshot;
         // A date refresh while minimized must not consume the single quiet
         // discovery. A different work, mode or connection cannot inherit it.
         const key = snapshot.mode === 'leisure' && snapshot.work?.complete && snapshot.work.key;
@@ -83,11 +114,15 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     mod.syncLifeSurface = () => sync(S.socket);
     mod.sendLifeAction = (snapshot, action) => {
         if (action.op === 'displayed' && !undisplayed) return false;
+        if (action.op === 'show_source' && (!snapshot?.can_read_memory || window.nekoVisitChat?.isActive?.())) return false;
         if (snapshot !== current || !snapshot || !active(owner) || S.isSwitchingCatgirl
             || window.nekoTerminalControl?.isHandoverPending?.()
             || character() !== snapshot.lanlan_name) return false;
         try {
             owner.send(JSON.stringify({ ...action, action: 'life_surface', revision: snapshot.revision }));
+            if (action.op === 'show_source') {
+                memoryRequest = { id: action.memory_request, revision: snapshot.revision, closed: false };
+            }
             if (action.op === 'displayed') undisplayed = null;
             return true;
         } catch { return false; }

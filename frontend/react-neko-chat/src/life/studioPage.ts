@@ -9,7 +9,8 @@ export const send = (view: LifeSnapshot, action: LifeAction) =>
   (window as LifeHost).appWebSocket?.sendLifeAction?.(view, action) === true;
 
 type Stop = 'leisure' | 'disable';
-type Request = { action: LifeAction; from: LifeSnapshot; interrupt?: Stop };
+type AcceptStory = () => 'article' | 'empty' | false;
+type Request = { action: LifeAction; from: LifeSnapshot; interrupt?: Stop; acceptStory?: AcceptStory };
 // A successful read reveals the original. Only a current feedback target has an ID.
 type Card = { id: string | undefined; revision: string };
 export type ArchivePage = { revision: string; entry: NonNullable<LifeSnapshot['archive']> | null };
@@ -65,13 +66,15 @@ export function createStudioPage() {
     listeners.forEach(listener => listener());
   }
 
-  function start(view: LifeSnapshot, action: LifeAction, interrupt?: Stop) {
+  function start(view: LifeSnapshot, action: LifeAction, interrupt?: Stop, acceptStory?: AcceptStory) {
     if (action.op === 'work') action = { op: 'work', work_request: 'work_' + ++workSequence };
     const archive = 'archive_request' in action ? state.archive : undefined;
-    if (send(view, action)) {
+    const sent = send(view, action);
+    if (sent) {
       if (action.op === 'archive' && state.card) archiveForCard = action.archive_request;
-      publish({ view, archive, request: { action, from: view, interrupt } });
+      publish({ view, archive, request: { action, from: view, interrupt, acceptStory } });
     } else publish({ view, archive, error: 'unavailable' });
+    return sent;
   }
 
   function receive() {
@@ -90,6 +93,24 @@ export function createStudioPage() {
       return;
     }
     const { action, from, interrupt } = request;
+    if (action.op === 'show_source') {
+      // Only the open reader has the article. The window matches the receipt
+      // before allowing that reader to consume it, without caching the text.
+      if (!view.can_read_memory || view.creation_enabled !== true || view.opening === 'pending'
+        || from.revision !== view.revision || from.work?.key !== view.work?.key
+        || from.work?.source_title !== view.work?.source_title) {
+        publish({ view });
+      } else if (view.op !== action.op || view.memory_request !== action.memory_request) {
+        publish({ ...state, view });
+      } else {
+        // Only a delivered article replaces the cover. An empty collection
+        // still opens the reader, but leaves the cover as the feedback target.
+        const accepted = view.result === 'ok' && request.acceptStory?.();
+        if (accepted) publish({ view }, accepted === 'article' ? null : state.card);
+        else publish({ view, error: view.result === 'stale' ? 'stale' : 'unavailable' });
+      }
+      return;
+    }
     if ('archive_request' in action) {
       if (!view.can_browse_archive || view.creation_enabled !== true || from.revision !== view.revision) {
         publish({ view });
@@ -152,6 +173,13 @@ export function createStudioPage() {
       };
     },
     read: () => state,
+    readStory(view: LifeSnapshot, action: Extract<LifeAction, { op: 'show_source' }>, accept: AcceptStory) {
+      if (view !== state.view || state.request) return false;
+      return start(view, action, undefined, accept);
+    },
+    dismissReading() {
+      if (state.request?.action.op === 'show_source') publish({ view: state.view });
+    },
     dismissArchive() {
       if (state.request && 'archive_request' in state.request.action) publish({ view: state.view });
       else if (state.archive) publish({ ...state, archive: undefined, error: undefined });

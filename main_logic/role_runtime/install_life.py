@@ -1049,6 +1049,25 @@ class Studio:
         """A new explicit desk action ends the previous cover's feedback window."""
         self._shown = None
 
+    def defer_end_reference(self) -> Callable[[int], None]:
+        """A successful album read supersedes only earlier cover requests."""
+        shown = self._shown
+
+        def end(chat_through: int) -> None:
+            current = self._shown
+            if current is None:
+                return
+            # Panel receipts share the page lock. Chat can overtake an album
+            # before it acquires that lock, even finishing the entire render.
+            turn, _, controller = current
+            if controller is None:
+                if turn.revision <= chat_through:
+                    self.end_reference()
+            elif current is shown:
+                self.end_reference()
+
+        return end
+
     def opened(self, turn, sample, *, controller=None):
         """Retain a text-free feedback anchor only after the host reports success."""
         if (self._closed or turn.owner is not self.owner or not turn.current()

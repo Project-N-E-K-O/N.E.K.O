@@ -48,7 +48,22 @@ def _request_tag(tag):
 def _archive_request(message):
     if message.get("op") in ("archive", "show_archive"):
         return _request_tag(message.get("archive_request"))
-    return None
+
+
+def _article(identity, story_id, source):
+    """One verified print and its own cover. Never substitute the latest cover."""
+    from main_logic import hobby_memories
+
+    if source is None:
+        pair = hobby_memories.read_pair(identity, story_id, source, strict=True)
+    else:
+        pair = hobby_memories.read_pair(identity, story_id, source)
+    if not pair:
+        return None
+    story, cover = pair
+    image, = install_life.blocks(cover.kind, cover.title, cover.content)
+    return dict(title=story.title, text=story.content, created=story.created.isoformat(),
+                source_title=cover.title, original_title=story.source.original_title, source_image=image["url"])
 
 
 def _archived_blocks(identity, work_id, language):
@@ -235,7 +250,7 @@ class _Page:
         settings = life_settings.fields(self.owner)
         pending = self.opening if studio.opening_status(self.opening) == "pending" else None
         subject = (studio.today() if agenda and agenda.naming_day else None, pending,
-                   (work.id, work.selection, work.stage, work.title) if work else None,
+                   (work.id, work.selection, work.stage, work.title, work.source) if work else None,
                    agenda and agenda.revision)
         mode = studio.desk.mode, studio.working
         # Leaving work can precede the last save. Keep the same confirmed
@@ -267,7 +282,8 @@ class _Page:
 
     async def publish(self, op=None, result=None, request_id=None, *, work_request=None,
                       archive_request=None, archive=None,
-                      requested_at=None):
+                      memory_request=None, article=None,
+                      requested_at=None) -> str | None:
         if not self.current():
             return
         studio, surface = self.studio, self.surface
@@ -292,7 +308,11 @@ class _Page:
             shown = self.last and self.last.get("plan")
             if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
                 return
-        self.dirty = self.withdrawn = False
+        # A source reply cannot carry a discovery. Let the queued push
+        # reconsider that completion after this read releases the page lock.
+        if op != "show_source" or not surface.pending:
+            self.dirty = False
+        self.withdrawn = False
         version, activity, agenda, confirmed = self._snapshot()
         if version != self.version or not self._same_priority(agenda):
             if self.opening is None:
@@ -326,10 +346,12 @@ class _Page:
             self.discovery = None
         if work and known_title(work.kind, work.title):
             view = dict(key=self.work_key, kind=work.kind, stage=work.stage, complete=work.complete, title=work.title)
+            if work.source:
+                view["source_title"] = work.source.title
             if feedback is not None:
                 view["feedback"] = feedback[1]
         discover = False
-        if surface.pending and studio.desk.mode == "leisure" and not studio.writing:
+        if op != "show_source" and surface.pending and studio.desk.mode == "leisure" and not studio.writing:
             # Spend the single opportunity even when muted. A send is not a display receipt.
             discover = bool(view and work.complete and surface.pending == work.id and not studio.working
                             and studio.desk.read()["initiative"] != "quiet")
@@ -338,7 +360,7 @@ class _Page:
             lanlan_name=self.owner.manager.lanlan_name, revision=self.revision,
             mode=studio.desk.mode, working=bool(studio.working and work and not work.complete),
             work=view, activity=activity, discover=False, can_compare=can_compare, plan=plan,
-            can_browse_archive=enabled,
+            can_browse_archive=enabled, can_read_memory=enabled,
             **settings, **_naming(agenda, studio.today()),
         )
         status = studio.opening_status(self.opening)
@@ -361,12 +383,17 @@ class _Page:
             payload["archive_request"] = archive_request
         if op == "archive" and result == "ok":
             payload["archive"] = archive
+        if memory_request:
+            payload["memory_request"] = memory_request
+            if result == "ok":
+                payload["article"] = article
         async with asyncio.timeout(_SEND_TIMEOUT):
             await self.controller.socket.send_json(payload)
         self.last = frame
         if discover and self.current():
             self.discovery = self.revision
             surface.sent = work.id
+        return result
 
     def _archive_offset(self, message):
         direction = message.get("direction")
@@ -400,6 +427,35 @@ class _Page:
             title=work.title, kind=work.kind, stage=work.stage,
             created=work.created.isoformat(), seconds=work.seconds,
         )
+
+    async def _read_memory(self, message):
+        """Only an explicit panel read can return originals. No chat card or feedback anchor."""
+        from main_logic.hobby_memories import ReadUnavailable
+
+        revision = message.get("revision")
+        if not self.current() or not self.last or self.last["revision"] != revision or revision != self.revision:
+            return "stale", None
+        if self.studio.disabled or not self.last["can_read_memory"]:
+            return "unavailable", None
+        # Only the button actually shown may wake a stalled chat choice.
+        # Recheck its revision after settlement before resolving the source.
+        shown = self.last["work"]
+        key = shown["key"] if shown and shown.get("source_title") else None
+        if message.get("work_key") != key:
+            return "stale", None
+        failure = await self._check_action("show_source", revision, None)
+        if failure:
+            return failure, None
+        work = self.studio.work
+        source = work and work.source
+        try:
+            article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
+            result = "unavailable" if source and not article else "ok"
+        except ReadUnavailable:
+            result, article = "unavailable", None
+        if not self._fresh(revision):
+            return "stale", None
+        return result, article
 
     def _retire_card(self):
         # Retire the feedback target and its pending receipt together.
@@ -542,7 +598,7 @@ class _Page:
             return "stale"
         return None
 
-    async def act(self, op, message, *, work_request=None, requested_at=None, prior=None):
+    async def act(self, op, message, *, chat_through, work_request=None, requested_at=None, prior=None):
         studio = self.studio
         revision = message.get("revision")
         if op in ("opened", "displayed"):
@@ -558,6 +614,18 @@ class _Page:
                     and (self.opening == opening or self._fresh(self.revision))):
                 revision = self.revision
                 crossed = True
+        if op == "show_source":
+            tag = _request_tag(message.get("memory_request"))
+            if tag:
+                end_previous_cover = studio.defer_end_reference()
+                result, article = await self._read_memory(message)
+                sent_result = await self.publish(op, result, memory_request=tag, article=article)
+                if sent_result == "ok" and article and self.current():
+                    # The page lock serializes its card receipts, but chat can
+                    # open another cover during either the read or the send.
+                    self.card = None
+                    end_previous_cover(chat_through)
+            return
         archive_request = _archive_request(message)
         if op in _EXPLICIT:
             failure = None if crossed else await self._check_action(op, revision, prior)
@@ -683,16 +751,20 @@ async def handle(manager, websocket, message, *, available=lambda: True):
         prior = page.last and page.last["plan"]
         if not prior or prior["status"] == "available":
             requested_at = issues.monotonic()
+    # Order the album against chat at receipt, before a slow page operation can delay it.
+    chat_through = owner.input_revision
     async with page.lock:
         if not page.current():
             return
         try:
-            await page.act(op, message, work_request=work_request, requested_at=requested_at, prior=prior)
+            await page.act(op, message, chat_through=chat_through, work_request=work_request,
+                           requested_at=requested_at, prior=prior)
         except TimeoutError:
             pass  # Wait for the next explicit sync. Never resend a card or a discovery.
         except Exception:
             _log.warning("Local studio action unavailable")
             # The socket may already be gone. Attempt one failure notice, never replay the action.
             with suppress(Exception):
+                tag = _request_tag(message.get("memory_request")) if op == "show_source" else None
                 await page.publish(op, "unavailable", work_request=work_request,
-                                   archive_request=_archive_request(message))
+                                   archive_request=_archive_request(message), memory_request=tag)

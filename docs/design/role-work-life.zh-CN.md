@@ -41,6 +41,22 @@
 
 有未完成的封面和短篇，且约定对应这张封面时，可以点「两份稿，先做哪份？」查看本地安排。显示的是按已结算工时估算的下一阶段用时。建议不会自动切稿、改约或分配工时。只有主动点了带费用提示的「听听建议」，才可能调用已配置的[独立判断模型](role-deliberation.zh-CN.md)。建议以点击时的进度为准，从那一刻起最多保留 120 秒。正常计时不会让建议消失，切稿、跨阶段、先后顺序改变或改约时会撤回。普通创作不依赖这项服务。
 
+## 翻开午后小册
+
+在创作台找到兴趣册旁的「午后小册」。有一天，你在封面上选过的名字，也许会变成她写的一段故事。
+
+1. 约好一起给封面取名。到了约定日，从两个候选里选一个。只预约、看过封面或评价作品，都不会算作一起取名。
+2. 封面完成后，等她下一次开一篇新短篇，也可以主动点「写短篇」。如果手上已有草稿，她会先接着写，之前的段落不会被改掉。
+3. 打开小册，点「灵感来源」看当时的封面和你们一起选的名字。返回短篇不必重新加载。当前短篇没有共同来源时，可以回看最近一篇有出处的完稿。小册只展示一篇。
+
+她会从自己的账本里取最近一次共同命名、已经画完且还没用过的封面。同一张只用一次。即使她后来把这篇初稿搁置并归档，也不会拿同一张封面另开一篇。没写完的稿子仍可在旧稿里查看。开稿时有效的反馈可以影响新故事里的转折。没有评价也能创作。开稿前恢复原标题，这张封面就不会再以共同取名的身份入选。开稿后改名或撤回意见，先前写下的故事仍保留当时的情节。
+
+故事由本地素材组合而成。名字和封面来自真实的作品记录，故事里的情节是虚构的。打开小册才会读取这一篇和对应的原图，不会给聊天再发一张卡片。工作时不额外打扰，休闲时沿用原来的新作提示。
+
+服务器成功发出故事后，上一张封面就不再作为配色参考。即使你点开小册后立刻关掉，没看到正文，也可能遇到这种情况。要沿用那张封面的配色，请重新点「查看原作」。
+
+小册为空、读取失败或请求过期时，原来的配色关联不变。账本暂时忙或原件无法核对时，可以稍后重试。
+
 ## 从聊天进入
 
 | 想做的事 | 普通文字或命令 | 结果 |
@@ -64,6 +80,8 @@
 通过新面板查看作品时，「有新作」标记已露出与原件已打开是两个独立回执。只有同一控制窗口中的原件实际显示后，才能紧接着对它提出配色要求。改看其他稿、切换工作状态或换窗口后要重新打开原件。旧文字命令仍按成功发出的卡片建立关联。只看兴趣册、表扬或不回应不会改配色或降低熟练度。
 
 ## 运行与回退
+
+午后小册只在新短篇第一次用到共同命名的封面时，随开稿事务记录来源与版本。正文使用原有底稿和当时的创作素材还原。回到没有小册的旧版时只能看到兼容底稿，仍可继续累计工时。再升级后，同一稿件可恢复对应进度的完整故事。原图缺失时不借用同名封面。
 
 - 自动创作仅保证在从源码首次启动、配置目录为空且没有旧档或预置配置时生效。需开启角色运行时并允许创作。带预置配置的桌面包不保证自动启用，可显式设置 `NEKO_HOBBIES=1`，已保存的关闭选择优先。
 - 满足首装条件并成功复制默认角色后，系统会在本地配置目录独占创建空标记 `.companion-hobbies-default`。它不写入个人偏好，不改变空档判断，也不依赖硬链接。首次进入工作模式时角色自行选择本地素材开始创作，不启动番茄钟。
@@ -91,6 +109,7 @@
 ```powershell
 uv run --offline --no-sync python -m pytest tests/unit/test_work_session.py tests/unit/test_desk_intent.py tests/unit/test_installed_work.py tests/unit/test_hobby_ledger.py tests/unit/test_installed_life.py
 uv run --offline --no-sync python -m pytest tests/unit/test_life_direction_journey.py tests/unit/test_life_intention.py tests/unit/test_life_earned_energy.py tests/unit/test_life_protected_drafts.py tests/unit/test_life_archive_wire.py tests/unit/test_life_intention_budget.py
+uv run --offline --no-sync python -m pytest tests/unit/test_hobby_memories.py tests/unit/test_hobby_joint_ledger.py tests/unit/test_hobby_story.py tests/unit/test_hobby_story_preview.py tests/unit/test_life_memory_roundtrip.py tests/unit/test_life_memory_wire.py
 ```
 
 上述用例采用合成角色、本地数据库和可控时钟。展示断言截至业务交给聊天组件的卡片，独立于实际浏览器渲染和线上模型回复质量。

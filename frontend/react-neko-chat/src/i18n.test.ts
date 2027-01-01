@@ -65,6 +65,8 @@ describe('react-neko-chat i18n locale keys (C12-001)', () => {
       ['resumeCover', 'resumeJournal', 'viewDraft'],
       ['archivedDraft', 'archiveEmpty', 'viewOnly', 'ready'],
       ['archiveOlder', 'archiveNewer', 'backToDesk'],
+      ['book', 'afternoonsLabel', 'afternoons', 'afternoonsEmpty'],
+      ['inspiration', 'viewSource', 'backToStory', 'backToDesk'],
       ['feedback', 'encourage', 'redirect', 'undoFeedback'],
       ['moodSteady', 'moodHopeful', 'moodDiscouraged', 'moodTired'],
       ['reasonRequested', 'reasonCommitment', 'reasonContinue', 'reasonInterest', 'reasonPractice',

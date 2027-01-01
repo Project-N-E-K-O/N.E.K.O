@@ -631,6 +631,113 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(errors).not.toHaveBeenCalled();
     });
 
+    it('keeps the latest work state when an album read is dismissed before its reply', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate } = renderer(pathname, '', doc);
+        const received = vi.fn();
+        host.addEventListener('neko:life-memory', received);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const frame = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'leisure',
+            work: null, working: false, discover: false, can_read_memory: true };
+        socket.deliver(frame);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'show_source', memory_request: 'closed' })).toBe(true);
+        const request = JSON.parse(socket.sent.at(-1)!);
+        host.dispatchEvent({ type: 'neko:life-memory-closed', detail: { memory_request: 'closed' } });
+        const latest = { ...frame, revision: 'b', mode: 'work', working: true,
+            work: { key: 'work-b', kind: 'journal', stage: 2, title: '新稿', complete: false } };
+        const reply = { ...latest, op: 'show_source', result: 'ok', memory_request: request.memory_request,
+            article: { text: 'dismissed text', source_image: 'dismissed image' } };
+        socket.deliver({ ...reply, memory_request: 'other-window' });
+        expect(snapshot()).toEqual(frame);
+        socket.deliver(reply);
+        expect(snapshot()).toEqual(latest);
+        expect(received).not.toHaveBeenCalled();
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'leisure' })).toBe(true);
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ op: 'leisure', revision: 'b' });
+        socket.deliver({ ...reply, revision: 'a' });
+        expect(snapshot()).toEqual(latest);
+    });
+
+    it('uses the latest desk from a stale reader reply after an intervening update without reopening the story', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate } = renderer(pathname, '', doc);
+        const received = vi.fn();
+        host.addEventListener('neko:life-memory', received);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const first = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'leisure',
+            work: null, working: false, discover: false, can_read_memory: true };
+        socket.deliver(first);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'show_source', memory_request: 'story' })).toBe(true);
+        socket.deliver({ ...first, revision: 'b', mode: 'work', opening: 'pending' });
+        const latest = { ...first, revision: 'c', mode: 'work', working: true,
+            work: { key: 'draft', kind: 'journal', stage: 1, title: '新稿', complete: false } };
+        socket.deliver({ ...latest, op: 'show_source', result: 'stale', memory_request: 'story' });
+        expect(snapshot()).toEqual(latest);
+        expect(received).not.toHaveBeenCalled();
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'leisure' })).toBe(true);
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ op: 'leisure', revision: 'c' });
+    });
+
+    it('delivers one requested pair only to the open studio, without caching the article', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate, errors } = renderer(pathname, '', doc);
+        const received = vi.fn();
+        host.addEventListener('neko:life-memory', received);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const frame = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'leisure',
+            work: null, working: false, discover: false };
+        const article = { text: 'a print', source_image: 'data:image/svg+xml;base64,QQ==' };
+        const read = (memory_request: string) =>
+            host.appWebSocket.sendLifeAction(snapshot(), { op: 'show_source', memory_request });
+        const reply = (memory_request: string) =>
+            socket.deliver({ ...frame, can_read_memory: true, op: 'show_source', memory_request, result: 'ok', article });
+        socket.deliver(frame);
+        expect(read('older-server')).toBe(false);
+        socket.deliver({ ...frame, can_read_memory: true });
+        expect(read('first')).toBe(true);
+        host.dispatchEvent({ type: 'neko:life-memory-closed', detail: { memory_request: 'first' } });
+        reply('first');
+        expect(read('second')).toBe(true);
+        reply('first');
+        expect(received).not.toHaveBeenCalled();
+        reply('second');
+        reply('second');
+        expect(received).toHaveBeenCalledTimes(1);
+        expect(received.mock.calls[0][0].detail).toEqual({
+            memory_request: 'second', revision: 'a', lanlan_name: '猫', article,
+        });
+        expect(snapshot()).not.toHaveProperty('article');
+        expect(read('visit')).toBe(true);
+        let visiting = true;
+        Object.assign(host.nekoVisitChat, { isActive: () => visiting });
+        host.dispatchEvent({ type: 'neko-visit-status-change', detail: { phase: 'active', active: true } });
+        visiting = false;
+        reply('visit');
+        expect(read('rewrite')).toBe(true);
+        socket.deliver({ ...frame, can_read_memory: true, revision: 'b' });
+        reply('rewrite');
+        expect(snapshot().revision).toBe('b');
+        expect(received).toHaveBeenCalledTimes(1);
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(errors).not.toHaveBeenCalled();
+    });
+
     it('restores a missing studio once when a visit hands input back on the same socket', () => {
         const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
         doc.documentElement.setAttribute('data-neko-role-runtime', '1');

@@ -65,8 +65,12 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2027-01-01-studio-choices-yui-merge",
+        "2026-12-31-afternoons-choices-merge",
         "2027-01-01-studio-yui-merge",
         "2026-12-31-studio-choices-voice-clone-merge",
+        "2026-12-30-afternoons-preparing",
+        "2026-12-30-afternoon-album",
         "2026-12-30-studio-choices-preparing",
         "2027-01-01-yui-owner-voice-merge",
         "2026-12-31-studio-voice-clone-merge",
@@ -1100,7 +1104,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "b028f38d3df15591c8c3c6c5cbe171b56b5f93a14d676ca14b287f9b2e5ae284"
+LOCALE_KEY_SIGNATURE = "ae815c66a71edc30f99463a4f46b040b60661b170f43164800f06ae1a7f91e36"
 
 
 _BUMP_INSTRUCTIONS = (

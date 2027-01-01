@@ -155,6 +155,12 @@
     },
     "lifeSurface": {
         "book": "작품집",
+        "afternoonsLabel": "오후의 작은 책",
+        "afternoons": "너와 함께 보낸 그 이상한 오후들",
+        "afternoonsEmpty": "아직 실린 단편이 없어요.",
+        "inspiration": "영감의 원천",
+        "viewSource": "어디서 영감을 얻었는지 보기",
+        "backToStory": "단편으로 돌아가기",
         "close": "접기",
         "open": "원본 보기",
         "cover": "플레이리스트 표지",

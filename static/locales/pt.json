@@ -155,6 +155,12 @@
     },
     "lifeSurface": {
         "book": "Álbum",
+        "afternoonsLabel": "Álbum de tardes",
+        "afternoons": "Aquelas tardes estranhas que passei com você",
+        "afternoonsEmpty": "Esta coleção ainda não tem contos.",
+        "inspiration": "Fonte de inspiração",
+        "viewSource": "Ver o que inspirou o conto",
+        "backToStory": "Voltar ao conto",
         "close": "Recolher",
         "open": "Ver original",
         "cover": "Capa da playlist",

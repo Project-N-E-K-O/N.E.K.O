@@ -155,6 +155,12 @@
     },
     "lifeSurface": {
         "book": "作品帳",
+        "afternoonsLabel": "午後の小冊子",
+        "afternoons": "君と過ごしたあの不思議な午後",
+        "afternoonsEmpty": "まだ短編は収録されていません。",
+        "inspiration": "着想のもと",
+        "viewSource": "着想のもとを見る",
+        "backToStory": "短編に戻る",
         "close": "閉じる",
         "open": "原稿を見る",
         "cover": "プレイリストの表紙",

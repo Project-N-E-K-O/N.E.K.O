@@ -155,6 +155,12 @@
     },
     "lifeSurface": {
         "book": "兴趣册",
+        "afternoonsLabel": "午后小册",
+        "afternoons": "和你一起度过的那些奇怪下午",
+        "afternoonsEmpty": "还没有收录短篇。",
+        "inspiration": "灵感来源",
+        "viewSource": "查看出处",
+        "backToStory": "回到短篇",
         "close": "收起",
         "open": "查看原作",
         "cover": "歌单封面",

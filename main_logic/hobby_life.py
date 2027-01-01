@@ -13,6 +13,7 @@ from . import hobby_motivation as motivation
 
 if TYPE_CHECKING:
     from .hobby_ledger import HobbyLedger, Work
+    from .hobby_memories import Source
 
 
 _STATE = """CREATE TABLE hobby_life (
@@ -60,11 +61,12 @@ class Store:
 
     def __init__(self, db: sqlite3.Connection):
         self._db = db
+        self.active_story: tuple[str, Source | None] | None = None
         self._clock: tuple | None = ()  # Unverified. None means confirmed empty.
         # Absent is a v1 book. Never overwrite a table with an unknown layout.
         self._schemas = dict(db.execute(
             "SELECT lower(name),sql FROM sqlite_master "
-            "WHERE name COLLATE NOCASE IN ('hobby_life','hobby_choices','hobby_clock')"
+            "WHERE name COLLATE NOCASE IN ('hobby_life','hobby_choices','hobby_clock','hobby_memories')"
         ))
 
     def read(self) -> motivation.Motivation:
