@@ -6,7 +6,11 @@ export type LifeAction =
   | { op: 'work'; work_request?: string }
   | { op: 'opened'; request_id: string }
   | { op: 'feedback'; work_key: string; value: Direction | 'clear' }
-  | { op: 'show_source'; memory_request: string; work_key?: string }
+  | ({ op: 'show_source'; memory_request: string } & (
+      | { album?: never; work_key?: string; article_key?: never }
+      | { album: 'first' | 'last'; work_key?: never; article_key?: never }
+      | { album: 'prev' | 'next' | 'related'; article_key: string; work_key?: never }
+    ))
   | { op: 'archive'; archive_request: string }
   | { op: 'archive'; archive_request: string; archive_key: string; direction: 'older' | 'newer' }
   | { op: 'show_archive'; archive_request: string; archive_key: string }
@@ -16,14 +20,28 @@ type Direction = 'encourage' | 'redirect';
 type WorkKind = 'cover' | 'journal';
 
 /** Sent once to the open panel, never part of the cached studio snapshot. */
-export interface LifeMemoryArticle {
+export type LifeMemoryArticle = {
+  /** A located but unreadable page carries navigation information only. */
+  kind: 'unavailable';
+  key: string;
+  position: number;
+  total: number;
+} | {
   title: string;
-  text: string;
   created: string;
-  source_title: string;
-  original_title: string;
-  source_image: string;
-}
+  /** Older servers only send the linked story and its original cover. */
+  kind?: WorkKind;
+  text?: string;
+  image?: string;
+  source_title?: string;
+  original_title?: string;
+  source_image?: string;
+  /** A page handle, never a persistent work ID. Position 1 is the earliest entry. */
+  key?: string;
+  position?: number;
+  total?: number;
+  related_title?: string;
+};
 
 export interface LifePlan {
   next: 'cover_layout' | 'journal' | 'name_together';
@@ -79,6 +97,9 @@ export interface LifeSnapshot {
   can_compare: boolean;
   can_browse_archive?: boolean;
   can_read_memory?: boolean;
+  can_browse_album?: boolean;
+  /** An open album may keep its current page across this progress update only. */
+  album_continues?: boolean;
   memory_request?: string;
   archive_request?: string;
   /** Only returned on an explicit page read, independent of the active work. */

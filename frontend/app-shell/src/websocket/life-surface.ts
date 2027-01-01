@@ -7,9 +7,21 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     let owner: ChatSocket | null = null;
     let current: LifeSnapshot | null = null;
     let undisplayed: string | null = null;
-    let memoryRequest: { id: string; revision: string; closed: boolean } | null = null;
+    let memoryRequest: { id: string; wire: string; revision: string; closed: boolean } | null = null;
+    const albumReaders = new WeakMap<ChatSocket, string>();
     const pendingHandback = new WeakMap<ChatSocket, string>();
     const lastHandback = new WeakMap<ChatSocket, string>();
+
+    // Reopening this window's album replaces its own cursor, not a sibling's.
+    function albumReader(socket: ChatSocket) {
+        let reader = albumReaders.get(socket);
+        if (!reader) {
+            reader = Array.from(crypto.getRandomValues(new Uint8Array(8)),
+                byte => byte.toString(16).padStart(2, '0')).join('');
+            albumReaders.set(socket, reader);
+        }
+        return reader;
+    }
 
     function publish(snapshot: LifeSnapshot | null) {
         current = snapshot;
@@ -81,9 +93,12 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
         }
         // The original belongs to one open panel. Never publish it into the
         // role snapshot, including on a late reply to a previous request.
-        const { article, ...snapshot } = frame as LifeSnapshot & { article?: LifeMemoryArticle | null };
+        const { article, album_reader: _reader, ...snapshot } = frame as LifeSnapshot & {
+            article?: LifeMemoryArticle | null; album_reader?: string;
+        };
         if (snapshot.op === 'show_source') {
-            if (!memoryRequest || snapshot.memory_request !== memoryRequest.id || socket !== owner) return;
+            if (!memoryRequest || snapshot.memory_request !== memoryRequest.wire || socket !== owner) return;
+            snapshot.memory_request = memoryRequest.id;
             const { closed, revision: requested } = memoryRequest;
             memoryRequest = null;
             if (S.isSwitchingCatgirl || window.nekoVisitChat?.isActive?.()) return;
@@ -114,18 +129,29 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     mod.syncLifeSurface = () => sync(S.socket);
     mod.sendLifeAction = (snapshot, action) => {
         if (action.op === 'displayed' && !undisplayed) return false;
-        if (action.op === 'show_source' && (!snapshot?.can_read_memory || window.nekoVisitChat?.isActive?.())) return false;
         if (snapshot !== current || !snapshot || !active(owner) || S.isSwitchingCatgirl
             || window.nekoTerminalControl?.isHandoverPending?.()
             || character() !== snapshot.lanlan_name) return false;
         try {
-            owner.send(JSON.stringify({ ...action, action: 'life_surface', revision: snapshot.revision }));
+            let reader: string | undefined;
             if (action.op === 'show_source') {
-                memoryRequest = { id: action.memory_request, revision: snapshot.revision, closed: false };
+                if (!snapshot.can_read_memory || (action.album && !snapshot.can_browse_album)
+                    || window.nekoVisitChat?.isActive?.()) return false;
+                // Both chat windows start at story_1 and share the pet socket.
+                // Only the initiating window can map a reply to its local reader.
+                const wire = crypto.getRandomValues(new Uint32Array(4)).join('-');
+                memoryRequest = { id: action.memory_request, wire, revision: snapshot.revision, closed: false };
+                action = { ...action, memory_request: wire };
+                if (action.album) reader = albumReader(owner);
             }
+            owner.send(JSON.stringify({ ...action, action: 'life_surface', revision: snapshot.revision,
+                album_reader: reader }));
             if (action.op === 'displayed') undisplayed = null;
             return true;
-        } catch { return false; }
+        } catch {
+            if (action.op === 'show_source') memoryRequest = null;
+            return false;
+        }
     };
 
     return { reset, receive, sync, handback };

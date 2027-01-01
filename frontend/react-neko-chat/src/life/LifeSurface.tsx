@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { LifeAction, LifeMemoryArticle, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
-import { AfternoonPage } from './AfternoonPage';
+import { AfternoonPage, type AlbumTurn } from './AfternoonPage';
 import { i18n } from '../i18n';
 import type { ChatMessage } from '../message-schema';
 import { NekoIcon } from '../ui/NekoIcon';
@@ -12,7 +12,10 @@ type Props = {
   openHistory?: (opts: { persist: boolean }) => void;
   historyOpen?: boolean;
 };
-type Reading = { revision: string; workKey?: string; source?: string; article: LifeMemoryArticle | null; cover: boolean };
+type Reading = {
+  revision: string; workKey?: string; source?: string; article: LifeMemoryArticle | null;
+  cover: boolean; album: boolean; zoom: boolean;
+};
 type MemoryResponse = { lanlan_name: string; revision: string; memory_request: string; article: LifeMemoryArticle | null };
 let memorySequence = 0;
 let archiveSequence = 0;
@@ -80,6 +83,7 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
   const [open, setOpen] = useState(false);
   const [feedbackFor, setFeedbackFor] = useState<string | null>(null);
   const [reading, setReading] = useState<Reading | null>(null);
+  const returnTo = useRef<'album' | 'afternoons' | null>(null);
   const inbox = useRef<{ id: string; article?: LifeMemoryArticle | null } | null>(null);
   const busy = request?.action.op;
   const root = useRef<HTMLDivElement>(null);
@@ -98,9 +102,13 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
   const working = !preparing && view.working;
   const discover = view.discover && view.mode === 'leisure' && work?.complete;
   const canRead = open && enabled && !preparing && view.can_read_memory === true;
+  const canPage = canRead && view.can_browse_album === true;
   const source = work?.kind === 'journal' ? work.source_title : undefined;
-  const issue = canRead && reading?.revision === revision && reading.workKey === work?.key
-    && reading.source === source ? reading : null;
+  // Only the host can retain a finished page across a draft stage. A preview
+  // or an outstanding read still belongs to its exact desk revision.
+  const retained = view.album_continues && !busy && reading?.album && reading.article?.key && work && !work.complete;
+  const issue = canRead && reading && (reading.revision === revision || retained)
+    && reading.workKey === work?.key && reading.source === source && (!reading.album || canPage) ? reading : null;
   const canBrowse = enabled && !preparing && view.can_browse_archive === true;
   const page = canBrowse && archive?.revision === revision ? archive : null;
   const activity = enabled && !preparing ? view.activity : null;
@@ -132,6 +140,11 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
 
   useEffect(() => {
     if (reading && !issue) setReading(null);
+    else if (issue && issue.revision !== revision) setReading({ ...issue, revision });
+    if (!issue && returnTo.current) {
+      root.current?.querySelector<HTMLButtonElement>('[data-life-action="' + returnTo.current + '"]')?.focus();
+      returnTo.current = null;
+    }
     if (!canRead) return;
     // The host emits the article once, immediately before its matching
     // snapshot. Keep it off the window, transcript and persistent state.
@@ -210,6 +223,11 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
+      if (issue?.zoom) {
+        setReading({ ...issue, zoom: false });
+        root.current?.querySelector<HTMLButtonElement>('[data-life-action="album_zoom"]')?.focus({ preventScroll: true });
+        return;
+      }
       setOpen(false);
       toggle.current?.focus();
     };
@@ -219,7 +237,7 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
       document.removeEventListener('pointerdown', dismiss, true);
       document.removeEventListener('keydown', escape, true);
     };
-  }, [open]);
+  }, [open, issue]);
 
   // Both readers belong to the visible panel, unlike a queued stop.
   useLayoutEffect(() => open && canBrowse ? channel.dismissArchive : undefined, [channel, open, canBrowse]);
@@ -238,17 +256,33 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
     }
   }
   function readStory() {
+    const memory_request = 'story_' + ++memorySequence;
+    readPage({ op: 'show_source', memory_request, ...(source && work ? { work_key: work.key } : {}) });
+  }
+  function readAlbum(album: AlbumTurn) {
+    if (!canPage || busy) return;
+    const memory_request = 'story_' + ++memorySequence;
+    if (album === 'first' || album === 'last') readPage({ op: 'show_source', memory_request, album });
+    else if (issue?.article?.key) readPage({ op: 'show_source', memory_request, album, article_key: issue.article.key });
+  }
+  function readPage(action: Extract<LifeAction, { op: 'show_source' }>) {
     if (!canRead || blocked) return;
-    const id = 'story_' + ++memorySequence;
+    const id = action.memory_request;
+    const album = !!action.album;
     const workKey = work?.key;
-    const action = { op: 'show_source' as const, memory_request: id, ...(source && work ? { work_key: work.key } : {}) };
     inbox.current = { id };
     const sent = channel.readStory(view, action, () => {
       const article = inbox.current?.id === id ? inbox.current.article : undefined;
       inbox.current = null;
-      if (article === undefined || (source && article?.source_title !== source)) return false;
-      setReading({ revision, workKey, source, article, cover: false });
-      return article === null ? 'empty' : 'article';
+      // A collection page has its own provenance, independent of the draft on the desk.
+      const invalid = article?.kind === 'unavailable'
+        ? !album || !article.key || !Number.isSafeInteger(article.position) || !Number.isSafeInteger(article.total)
+          || article.position < 1 || article.position > article.total
+        : !album && source && article?.source_title !== source;
+      if (article === undefined || invalid) return false;
+      setReading({ revision, workKey, source, article, album, cover: false, zoom: false });
+      if (article === null) return 'empty';
+      return article.kind === 'unavailable' ? 'marker' : 'article';
     });
     if (!sent) inbox.current = null;
   }
@@ -275,7 +309,11 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
         data-compact-geometry-owner="surface" data-compact-geometry-item="lifePanel">
         <div className={'life-row life-heading' + (issue ? ' is-reading' : '')}>
           {!issue && <strong>{page?.entry ? tr('archiveNumber', 'Draft {{number}}', { number: String(page.entry.position) }) : shelf}</strong>}
-          {issue ? <button type="button" data-life-action="afternoons_back" onClick={() => setReading(null)}>
+          {issue ? <button type="button" data-life-action="afternoons_back" onClick={() => {
+            returnTo.current = issue.album ? 'album' : 'afternoons';
+            setReading(null);
+            channel.dismissReading(true);
+          }}>
             <NekoIcon name="chev-left" />{tr('backToDesk', 'Back to studio')}</button>
             : page ? <button type="button" data-life-action="archive_back" onClick={channel.dismissArchive}>
               {tr('backToDesk', 'Back to studio')}</button>
@@ -284,7 +322,9 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
           <button type="button" data-life-action="close" aria-label={tr('close', 'Close')}
             onClick={() => { setOpen(false); toggle.current?.focus(); }}><NekoIcon name="x" /></button>
         </div>
-        {issue ? <AfternoonPage article={issue.article} cover={issue.cover}
+        {issue ? <AfternoonPage key={issue.article?.key} article={issue.article} cover={issue.cover}
+          navigate={issue.album ? readAlbum : undefined} busy={!!busy}
+          zoom={issue.zoom} toggleZoom={() => setReading({ ...issue, zoom: !issue.zoom })}
           turn={() => setReading({ ...issue, cover: !issue.cover })} />
           : page ? <Archive entry={page.entry} read={readArchive} busy={!!busy} /> : enabled && <>
           <div className="life-draft">
@@ -302,13 +342,15 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
           {canRead && source && <button type="button" className="life-inspiration" data-life-action="afternoons"
             disabled={!!busy} onClick={readStory}>
             <NekoIcon name="book" entry />
-            <span><small>{tr('inspiration', 'Inspiration')}</small>{source}</span>
+            <span><small>{canPage && tr('currentDraft', 'Current work') + ' · '}{tr('inspiration', 'Inspiration')}</small>{source}</span>
             <NekoIcon name="chev-right" />
           </button>}
           <div className="life-row">
             {work && button('show_work', tr('open', 'View original'))}
             {button('show_book', tr('book', 'Sketchbook'))}
-            {canRead && !source && <button type="button" data-life-action="afternoons" disabled={!!busy}
+            {canPage ? <button type="button" className="life-album" data-life-action="album" disabled={!!busy}
+              onClick={() => readAlbum('last')}><NekoIcon name="book" />{tr('afternoonsLabel', 'Afternoon album')}</button>
+              : canRead && !source && <button type="button" data-life-action="afternoons" disabled={!!busy}
               onClick={readStory}>{tr('afternoonsLabel', 'Afternoon album')}</button>}
             {canBrowse && <button type="button" data-life-action="archive" disabled={!!busy}
               onClick={() => readArchive()}>{tr('viewDraft', 'View earlier drafts')}</button>}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -38,6 +39,28 @@ class _ArchiveCursor:
     more: bool
 
 
+@dataclass(frozen=True, slots=True)
+class _AlbumCursor:
+    """Keep just the two verified references behind the current page's buttons."""
+
+    key: str
+    reader: str | None
+    work_id: str
+    related_id: str | None
+    position: int
+    total: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _MemoryRead:
+    """A pending reply. The reader still owns its displayed page until the send succeeds."""
+
+    result: str
+    article: dict | None = None
+    anchor: _AlbumCursor | None = None
+    cursor: _AlbumCursor | None = None
+
+
 def _request_tag(tag):
     if (isinstance(tag, str) and 1 <= len(tag) <= 64 and tag.isascii()
             and all(char.isalnum() or char in "_-" for char in tag)):
@@ -60,10 +83,43 @@ def _article(identity, story_id, source):
         pair = hobby_memories.read_pair(identity, story_id, source)
     if not pair:
         return None
-    story, cover = pair
-    image, = install_life.blocks(cover.kind, cover.title, cover.content)
-    return dict(title=story.title, text=story.content, created=story.created.isoformat(),
-                source_title=cover.title, original_title=story.source.original_title, source_image=image["url"])
+    return _print_article(*pair)
+
+
+def _print_article(work, cover):
+    article = dict(title=work.title, created=work.created.isoformat())
+    if work.kind == "journal":
+        article["text"] = work.content
+        if cover:
+            image, = install_life.blocks(cover.kind, cover.title, cover.content)
+            article.update(source_title=cover.title, original_title=work.source.original_title, source_image=image["url"])
+    else:
+        image, = install_life.blocks(work.kind, work.title, work.content)
+        article["image"] = image["url"]
+        if work.complete and work.series:
+            from main_logic import hobby_series_art
+
+            ending = hobby_series_art.ending(work.series)
+            if ending:
+                article["text"] = ending
+    return article
+
+
+def _album_page(identity, direction, work_id, reader):
+    from main_logic import hobby_folio
+
+    page = hobby_folio.read_page(identity, direction=direction, work_id=work_id)
+    if not page:
+        return None, None
+    if isinstance(page, hobby_folio.UnreadablePage):
+        cursor = _AlbumCursor(uuid4().hex, reader, page.work_id, None, page.position, page.total)
+        return cursor, dict(kind="unavailable", key=cursor.key, position=page.position, total=page.total)
+    cursor = _AlbumCursor(uuid4().hex, reader, page.work.id, page.related_id, page.position, page.total)
+    article = _print_article(page.work, page.cover)
+    article.update(key=cursor.key, kind=page.work.kind, position=page.position, total=page.total)
+    if page.related_id:
+        article["related_title"] = page.related_title
+    return cursor, article
 
 
 def _archived_blocks(identity, work_id, language):
@@ -205,6 +261,9 @@ class _Page:
         self.plan_requested = False
         self.discovery = self.card = None
         self.archive: _ArchiveCursor | None = None
+        # Compact and full chat windows can share this controller. Retain
+        # a few independent handles, never the article text or its image.
+        self.album: deque[_AlbumCursor] = deque(maxlen=4)
 
     def current(self):
         return (self.surface.page is self and self.owner.current()
@@ -249,9 +308,9 @@ class _Page:
         agenda = studio.settled_agenda(allow_credit=credit)
         settings = life_settings.fields(self.owner)
         pending = self.opening if studio.opening_status(self.opening) == "pending" else None
+        draft = (work.id, work.selection, work.kind, work.title, work.source, work.series) if work else None
         subject = (studio.today() if agenda and agenda.naming_day else None, pending,
-                   (work.id, work.selection, work.stage, work.title, work.source) if work else None,
-                   agenda and agenda.revision)
+                   draft, agenda and agenda.revision, work.stage if work else None)
         mode = studio.desk.mode, studio.working
         # Leaving work can precede the last save. Keep the same confirmed
         # draft and hint, but project its activity in the new mode immediately.
@@ -279,6 +338,16 @@ class _Page:
             return False
         version, _, agenda, _ = self._snapshot()
         return version == self.version and self._same_priority(agenda)
+
+    def _draft_advanced(self, version, work):
+        """Only an unfinished draft's progress is independent of the finished album."""
+        if (not self.album or not self.last or self.last["revision"] != self.revision
+                or not self.last["can_browse_album"] or not self.last["work"] or not work or work.complete):
+            return False
+        before, old_mode, _, old_feedback, old_settings = self.version
+        after, mode, _, feedback, settings = version
+        return (old_mode == mode == ("work", True) and old_settings == settings and old_feedback == feedback
+                and before[:-1] == after[:-1] and before[-1] < after[-1])
 
     async def publish(self, op=None, result=None, request_id=None, *, work_request=None,
                       archive_request=None, archive=None,
@@ -314,14 +383,18 @@ class _Page:
             self.dirty = False
         self.withdrawn = False
         version, activity, agenda, confirmed = self._snapshot()
+        feedback, settings = version[-2:]
+        enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
+        work = studio.work if enabled else None
+        continues = False
         if version != self.version or not self._same_priority(agenda):
+            continues = op in (None, "sync", "show_source") and self._draft_advanced(version, work)
             if self.opening is None:
                 self.stop_from = None
             self.revision, self.version = uuid4().hex, version
             self.card = self.archive = None
-        feedback, settings = version[-2:]
-        enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
-        work = studio.work if enabled else None
+            if not continues:
+                self.album.clear()
         agenda = agenda if enabled else None
         can_compare = bool(agenda and agenda.journal and agenda.cover and agenda.naming_cover == agenda.cover)
         # Restore the local comparison after settlement. A withdrawal never
@@ -360,7 +433,7 @@ class _Page:
             lanlan_name=self.owner.manager.lanlan_name, revision=self.revision,
             mode=studio.desk.mode, working=bool(studio.working and work and not work.complete),
             work=view, activity=activity, discover=False, can_compare=can_compare, plan=plan,
-            can_browse_archive=enabled, can_read_memory=enabled,
+            can_browse_archive=enabled, can_read_memory=enabled, can_browse_album=enabled,
             **settings, **_naming(agenda, studio.today()),
         )
         status = studio.opening_status(self.opening)
@@ -373,6 +446,8 @@ class _Page:
         if not op and not discover and frame == self.last:
             return
         payload = {**frame, "discover": discover}
+        if continues and op != "show_source":
+            payload["album_continues"] = True
         if op:
             payload.update(op=op, result=result)
         if op == "work" and work_request is not None:
@@ -388,6 +463,11 @@ class _Page:
             if result == "ok":
                 payload["article"] = article
         async with asyncio.timeout(_SEND_TIMEOUT):
+            if continues and op == "show_source":
+                # Other readers on this socket ignore the directed, stale reply.
+                await self.controller.socket.send_json({**frame, "album_continues": True})
+                if not self.current():
+                    return
             await self.controller.socket.send_json(payload)
         self.last = frame
         if discover and self.current():
@@ -428,34 +508,69 @@ class _Page:
             created=work.created.isoformat(), seconds=work.seconds,
         )
 
-    async def _read_memory(self, message):
+    def _album_request(self, message, reader):
+        direction = message["album"]
+        if "work_key" in message:
+            return None
+        key = message.get("article_key")
+        # A named window owns one slot across reopens. Older clients only
+        # identify a particular page by its handle, even on a shared socket.
+        cursor = next((item for item in self.album
+                       if item.reader == reader and (reader is not None or item.key == key)), None)
+        if direction in ("first", "last") and "article_key" not in message:
+            return direction, None, cursor
+        if not cursor or cursor.key != key:
+            return None
+        if direction == "related" and cursor.related_id:
+            return direction, cursor.related_id, cursor
+        if ((direction == "prev" and cursor.position > 1)
+                or (direction == "next" and cursor.position < cursor.total)):
+            return direction, cursor.work_id, cursor
+        return None
+
+    async def _read_memory(self, message) -> _MemoryRead:
         """Only an explicit panel read can return originals. No chat card or feedback anchor."""
         from main_logic.hobby_memories import ReadUnavailable
 
         revision = message.get("revision")
         if not self.current() or not self.last or self.last["revision"] != revision or revision != self.revision:
-            return "stale", None
+            return _MemoryRead("stale")
         if self.studio.disabled or not self.last["can_read_memory"]:
-            return "unavailable", None
+            return _MemoryRead("unavailable")
         # Only the button actually shown may wake a stalled chat choice.
         # Recheck its revision after settlement before resolving the source.
-        shown = self.last["work"]
-        key = shown["key"] if shown and shown.get("source_title") else None
-        if message.get("work_key") != key:
-            return "stale", None
+        reader = _request_tag(message.get("album_reader"))
+        if "album_reader" in message and (reader is None or "album" not in message):
+            return _MemoryRead("stale")
+        if "album" in message:
+            request = self._album_request(message, reader)
+            if not request:
+                return _MemoryRead("stale")
+        else:
+            request = None
+            shown = self.last["work"]
+            key = shown["key"] if shown and shown.get("source_title") else None
+            if "article_key" in message or message.get("work_key") != key:
+                return _MemoryRead("stale")
         failure = await self._check_action("show_source", revision, None)
         if failure:
-            return failure, None
-        work = self.studio.work
-        source = work and work.source
+            return _MemoryRead(failure)
+        anchor = cursor = None
         try:
-            article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
-            result = "unavailable" if source and not article else "ok"
+            if request:
+                direction, target, anchor = request
+                cursor, article = await asyncio.to_thread(_album_page, self.studio.identity, direction, target, reader)
+                result = "stale" if target and not article else "ok"
+            else:
+                work = self.studio.work
+                source = work and work.source
+                article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
+                result = "unavailable" if source and not article else "ok"
         except ReadUnavailable:
             result, article = "unavailable", None
         if not self._fresh(revision):
-            return "stale", None
-        return result, article
+            return _MemoryRead("stale")
+        return _MemoryRead(result, article, anchor, cursor)
 
     def _retire_card(self):
         # Retire the feedback target and its pending receipt together.
@@ -619,9 +734,17 @@ class _Page:
             tag = _request_tag(message.get("memory_request"))
             if tag:
                 end_previous_cover = studio.defer_end_reference()
-                result, article = await self._read_memory(message)
-                sent_result = await self.publish(op, result, memory_request=tag, article=article)
-                if sent_result == "ok" and article and self.current():
+                read = await self._read_memory(message)
+                sent_result = await self.publish(op, read.result, memory_request=tag, article=read.article)
+                if sent_result == "ok" and read.article and self.current():
+                    # Publishing may change the revision. The client discards
+                    # such a reply even when the socket accepted it.
+                    if read.cursor and self.revision == revision:
+                        if read.anchor:
+                            self.album.remove(read.anchor)
+                        self.album.append(read.cursor)
+                    if read.article.get("kind") == "unavailable":
+                        return  # A page marker did not show the reader a different original.
                     # The page lock serializes its card receipts, but chat can
                     # open another cover during either the read or the send.
                     self.card = None

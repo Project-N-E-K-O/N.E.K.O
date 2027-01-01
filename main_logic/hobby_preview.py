@@ -11,11 +11,19 @@ from pathlib import Path
 from . import hobby_titles
 from .hobby_ledger import (
     FIRST_EXPANDED_EDITION, CoverSample, Work, _FINISH, _KINDS, _digest, _match, _reprint, _skills,
-    book_view, cover_print, journal_print, matches_template, valid_preference,
+    book_view, journal_print, matches_template, project_cover, valid_preference,
 )
 
 _MAX_DATABASE = 64 * 1024 * 1024
 _MAX_ROW = 32 * 1024
+
+
+def original_text(raw: bytes) -> str | bytes:
+    """Keep undecodable fields invalid for the existing per-original checks."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
 
 
 def _snapshot(work: Work | None) -> dict | None:
@@ -47,6 +55,10 @@ def _valid_id(value) -> bool:
     return type(value) is str and re.fullmatch("[0-9a-f]{32}", value) is not None
 
 
+class InvalidPrint(ValueError):
+    """An identified work's stored original does not match its local template."""
+
+
 def _checked_work(row, active: str, selection: int) -> Work:
     key, kind, created, seconds, edition, title, content = row
     if (
@@ -54,24 +66,25 @@ def _checked_work(row, active: str, selection: int) -> Work:
         or type(created) is not str or len(created) != 10
         or type(seconds) not in (float, int) or not 0 <= seconds <= _FINISH
         or type(edition) is not int or not 1 <= edition <= 999_999
-        or type(title) is not str or type(content) is not str
     ):
         raise ValueError
     day = date.fromisoformat(created)
-    work = Work(key, kind, title, seconds, day, content, selection if key == active else 0)
-    if day.isoformat() != created or not matches_template(kind, title, content, work.stage, edition):
+    if day.isoformat() != created:
         raise ValueError
+    # Both fields belong to the print. Neither is needed to locate its page.
+    if type(title) is not str or type(content) is not str:
+        raise InvalidPrint
+    work = Work(key, kind, title, seconds, day, content, selection if key == active else 0)
+    if not matches_template(kind, title, content, work.stage, edition):
+        raise InvalidPrint
     return work
 
 
-def _displayed_work(db, row, active, selection):
+def _displayed_work(db, row, active, selection, *, verified_series=None):
     work = _checked_work(row, active, selection)
     if work.kind == "journal":
         return journal_print(db, work, row[4])
-    title, content = cover_print(db, work.id, work.title, work.content, work.stage, row[4])
-    if content != work.content:
-        return replace(work, title=title, content=content)
-    return work
+    return project_cover(db, work, row[4], checked=True, verified_series=verified_series)
 
 
 def _preferences(db):
@@ -175,7 +188,7 @@ def _read(
                     # Never create reuse authority or read a pending color for a comparison.
                     item = {"title": work.title}
                     if recent_field == "palette":
-                        color = _match(work.kind, work.title, work.content, 4, edition, displayed=True)
+                        color = _match(work.kind, row[5], row[6], 4, edition)
                         if not color or not valid_preference("palette", color):
                             raise ValueError
                         item["palette"] = color
@@ -197,8 +210,8 @@ def _read(
                     except (ValueError, sqlite3.Error):
                         title = None  # A broken optional preference cannot hide the original.
                     sample = CoverSample.capture(
-                        work.id, work.title, work.content, row[4], draft, value[0] if value else None,
-                        previous_title=title,
+                        work.id, row[5], row[6], row[4], draft, value[0] if value else None,
+                        previous_title=title, shown=work.content,
                     )
                     work = replace(work, sample=sample)
                 return (work,)
