@@ -65,7 +65,7 @@
     position: relative;
     isolation: isolate;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 22px;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 10px;
     align-items: center;
     width: 100%;
@@ -93,6 +93,10 @@
 .cat-btn:has(.memory-role-source:hover),
 .cat-btn:focus-visible {
     z-index: 20;
+}
+
+#memory-file-list .cat-btn:focus-visible {
+    outline-offset: -2px;
 }
 
 .cat-btn:hover {
@@ -159,29 +163,40 @@
     }
 }
 
-.cat-btn.is-name-overflowing:hover .memory-role-name,
-.cat-btn.is-name-overflowing:focus-visible .memory-role-name {
-    overflow: visible;
-    text-overflow: clip;
-    animation:
-        memory-role-name-marquee
-        var(--memory-role-name-duration, 2200ms)
-        linear
-        380ms
-        forwards;
+/* 只有滚动时才移除省略号。 */
+@media (prefers-reduced-motion: no-preference) {
+    .cat-btn.is-name-overflowing:hover .memory-role-name,
+    .cat-btn.is-name-overflowing:focus-visible .memory-role-name {
+        overflow: visible;
+        text-overflow: clip;
+        animation:
+            memory-role-name-marquee
+            var(--memory-role-name-duration, 2200ms)
+            linear
+            380ms
+            forwards;
+    }
 }
 
 .memory-role-source {
     position: relative;
     z-index: 4;
-    display: inline-flex;
+    display: inline-grid;
+    grid-template: 22px / auto 22px;
     align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
+    justify-items: center;
+    pointer-events: none;
     color: var(--nk-primary);
     opacity: 0.76;
     transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+/* 只有图标这格触发悬停，提示展开后移回名字就能收起。 */
+.memory-role-source::before {
+    content: '';
+    grid-area: 1 / 2;
+    place-self: stretch;
+    pointer-events: auto;
 }
 
 .cat-btn:hover .memory-role-source,
@@ -192,8 +207,8 @@
 
 /* 本机自建、导入是登记表的 drive、import（16px 细线）；Steam 是满格的实心牌子，缩到 14px 和细线图标看着一样大 */
 .memory-role-source-icon {
+    grid-area: 1 / 2;
     display: block;
-    flex: none;
     width: 16px;
     height: 16px;
     opacity: 0.72;
@@ -212,14 +227,15 @@
 }
 
 .memory-role-source-tooltip {
+    /* 提示和图标同排，避免末行的提示在隐藏时也撑高滚动区。 */
+    grid-area: 1 / 1;
+    justify-self: end;
     position: absolute;
-    z-index: 30;
-    top: calc(100% + 7px);
-    inset-inline-end: -5px;
+    margin-inline-end: var(--nk-s-2);
     visibility: hidden;
     width: max-content;
     max-width: 180px;
-    padding: 6px 8px;
+    padding: 3px var(--nk-s-2);
     border: 1px solid var(--nk-line);
     border-radius: var(--nk-r-ctl);
     background: var(--nk-surface-solid);
@@ -230,29 +246,61 @@
     line-height: 16px;
     white-space: normal;
     opacity: 0;
-    transform: translateY(-3px);
+    transform: translateX(3px);
     pointer-events: none;
-    transition:
-        opacity 120ms ease,
-        transform 120ms ease,
-        visibility 0s linear 120ms;
+    /* 退出时名字立即恢复宽度，气泡也要立即隐藏。 */
+    transition: none;
 }
 
 .memory-role-source:hover .memory-role-source-tooltip,
 .cat-btn:focus-visible .memory-role-source-tooltip {
     visibility: visible;
     opacity: 1;
-    transform: translateY(0);
-    transition-delay: 280ms, 280ms, 0s;
+    transform: translateX(0);
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .cat-btn.is-name-overflowing:hover .memory-role-name,
-    .cat-btn.is-name-overflowing:focus-visible .memory-role-name {
-        transform: none;
-        animation: none;
-        transition: none;
-    }}
+/* 等到悬停提示出现再给它留位置，键盘焦点移走时鼠标仍在图标上也一样。 */
+@keyframes memory-role-source-wait {
+    from {
+        position: absolute;
+        visibility: hidden;
+    }
+}
+
+.memory-role-source:hover .memory-role-source-tooltip {
+    position: static;
+    animation: memory-role-source-wait 0s 280ms backwards;
+    transition: opacity 120ms ease 280ms, transform 120ms ease 280ms;
+}
+
+/* 键盘焦点停留期间来源一直可见。用按钮原有的高度分两行显示，保留名字的完整宽度。 */
+.cat-btn:focus-visible:has(.memory-role-source) .memory-role-name-viewport {
+    transform: translateY(-8px);
+    transition: none;
+}
+
+.cat-btn:focus-visible .memory-role-source {
+    position: static;
+}
+
+.cat-btn:focus-visible .memory-role-source-tooltip {
+    position: absolute;
+    grid-area: auto;
+    justify-self: stretch;
+    inset: auto 44px 2px var(--nk-s-3);
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    animation: none;
+    transition: none;
+}
 
 body.storage-location-memory-modal-open {
     overflow: hidden;
@@ -851,6 +899,9 @@ body.memory-browser-page #memory-role-panel .file-list-title {
 body.memory-browser-page #memory-file-list {
     flex: 1 1 auto;
     min-height: 0;
+    /* 把浮动滚动条放到面板右侧的留白里，拖动时不挡住角色按钮。 */
+    margin-inline-end: calc(-1 * var(--nk-s-4));
+    padding-inline-end: var(--nk-s-4);
     overflow-y: auto;
 }
 
