@@ -107,7 +107,6 @@ const SCROLLBAR_EXCEPTIONS = [
   { file: 'static/css/cookies_login.css', count: 1, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
   { file: 'static/css/emotion_manager_shared.css', count: 1, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
   { file: 'static/css/feedback_devices.css', count: 1, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
-  { file: 'static/css/voice_identity.css', count: 2, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
   { file: 'static/css/live2d_parameter_editor.css', count: 2, why: SCROLLBAR_LEFTOVER,
     match: ['scrollbar-gutter: stable', '.l2d-category-tabs::-webkit-scrollbar'] },
   { file: 'static/css/jukebox_window.css', count: 5, why: SCROLLBAR_LEFTOVER,

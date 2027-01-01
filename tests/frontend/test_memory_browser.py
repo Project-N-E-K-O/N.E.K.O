@@ -4474,6 +4474,116 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("count", [1, 2])
+def test_memory_browser_short_role_list_fits_with_source_tooltip(
+    mock_page: Page, running_server: str, seed_memory_file, count: int,
+):
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_另一位.json"][:count],
+    )
+    mock_page.set_viewport_size({"width": 1280, "height": 800})
+    mock_page.goto(f"{running_server}/memory_browser")
+    roles = mock_page.locator("#memory-file-list")
+    expect(roles.locator('.cat-btn[aria-current="true"]')).to_have_count(1, timeout=10000)
+    sources = roles.locator(".memory-role-source")
+    expect(sources).to_have_count(count)
+    _open_role_list(mock_page)
+    _settle_animations(mock_page.locator("#memory-role-panel"))
+
+    overflow = "list => list.scrollHeight - list.clientHeight"
+    assert roles.evaluate(overflow) == 0
+    tooltip = sources.last.locator(".memory-role-source-tooltip")
+    sources.last.hover()
+    expect(tooltip).to_be_visible()
+    expect(tooltip).to_be_in_viewport(ratio=1)
+    assert roles.evaluate(overflow) == 0
+    roles.locator(".cat-btn").last.hover()
+    expect(tooltip).to_be_hidden()
+
+
+@pytest.mark.frontend
+def test_memory_browser_role_name_scrolls_only_while_source_takes_its_space(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    name = "测试来源提示前后名字宽度变化"
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=[f"recent_{name}.json"], current_catgirl=name,
+    )
+    mock_page.goto(f"{running_server}/memory_browser")
+    role = mock_page.locator('#memory-file-list .cat-btn[aria-current="true"]')
+    expect(role.locator(".memory-role-source")).to_have_count(1, timeout=10000)
+    _open_role_list(mock_page)
+    _settle_animations(mock_page.locator("#memory-role-panel"))
+
+    # Moving between the name and its source never leaves the button.
+    overflow = re.compile(r"\bis-name-overflowing\b")
+    role.hover()
+    expect(role).not_to_have_class(overflow)
+    label = role.locator(".memory-role-name")
+    width = label.evaluate("el => el.clientWidth")
+    source = role.locator(".memory-role-source")
+    # Sample on entry, before the tooltip delay expires, even if the test runner is busy.
+    source.evaluate("""el => el.addEventListener('pointerenter', () => {
+        el.dataset.entryWidth = el.closest('button').querySelector('.memory-role-name').clientWidth;
+    }, { once: true })""")
+    source.hover()
+    assert source.get_attribute("data-entry-width") == str(width)
+    expect(role).to_have_class(overflow)
+    assert label.evaluate(
+        """name => parseFloat(name.style.getPropertyValue('--memory-role-name-shift'))
+            === name.parentElement.clientWidth - name.scrollWidth"""
+    )
+    role.hover()
+    expect(role).not_to_have_class(overflow)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("motion", ["reduce", "no-preference"])
+def test_memory_browser_keyboard_focus_keeps_role_name_width(
+    mock_page: Page, running_server: str, seed_memory_file, motion: str,
+):
+    name = "Commander Alexandra W"
+    mock_page.emulate_media(reduced_motion=motion)
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=[f"recent_{name}.json", "recent_另一位.json"],
+        current_catgirl=name, card_origins={name: "steam", "另一位": "steam"},
+    )
+    mock_page.goto(f"{running_server}/memory_browser")
+    roles = mock_page.locator("#memory-file-list")
+    role = roles.locator('.cat-btn[aria-current="true"]')
+    expect(role.locator(".memory-role-source.is-steam")).to_have_count(1, timeout=10000)
+    trigger = mock_page.locator("#memory-role-panel-trigger")
+    trigger.focus()
+    mock_page.keyboard.press("Enter")
+    _settle_animations(mock_page.locator("#memory-role-panel"))
+    label = role.locator(".memory-role-name")
+    width = label.evaluate("el => el.clientWidth")
+    mock_page.keyboard.press("Tab")
+    expect(role).to_be_focused()
+    _settle_animations(role.locator(".memory-role-name-viewport"))
+    assert label.evaluate("el => el.clientWidth") == width
+    assert label.evaluate("el => el.scrollWidth <= el.clientWidth")
+    source = role.locator(".memory-role-source-tooltip")
+    expect(source).to_be_visible()
+    assert label.evaluate("el => el.getBoundingClientRect().bottom") <= source.bounding_box()["y"]
+    assert roles.evaluate("list => list.scrollHeight === list.clientHeight")
+    # Waiting for the tooltip to disappear would miss a bubble flashing over the previous name.
+    source.evaluate("""el => document.addEventListener('focusin', () => {
+        el.dataset.onBlur = getComputedStyle(el).visibility;
+    }, { once: true })""")
+    mock_page.keyboard.press("Tab")
+    expect(roles.locator('.cat-btn[data-catname="另一位"]')).to_be_focused()
+    assert source.get_attribute("data-on-blur") == "hidden"
+    if motion == "reduce":
+        trigger.focus()
+        role.locator(".memory-role-source").hover()
+        expect(source).to_be_visible()
+        expect(role).to_have_class(re.compile(r"\bis-name-overflowing\b"))
+        expect(label).to_have_css("text-overflow", "ellipsis")
+        expect(label).to_have_css("animation-name", "none")
+
+
+@pytest.mark.frontend
 def test_memory_browser_compact_role_panel_stays_inside_low_viewport(
     mock_page: Page,
     running_server: str,
@@ -4519,6 +4629,12 @@ def test_memory_browser_compact_role_panel_stays_inside_low_viewport(
         "panelWithinViewport": True,
         "listScrollsInside": True,
     }
+    first = panel.locator(".cat-btn").first
+    first.hover()
+    scrollbar = panel.locator(".nk-floatbar--y.is-on")
+    expect(scrollbar).to_be_visible()
+    row = first.bounding_box()
+    assert row["x"] + row["width"] <= scrollbar.bounding_box()["x"]
 
 
 @pytest.mark.frontend
