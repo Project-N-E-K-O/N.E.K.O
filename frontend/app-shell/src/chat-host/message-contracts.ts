@@ -329,7 +329,7 @@ export interface MessageBindings extends MessageHandlers {
     isLiveAssistantTurnComplete(): boolean;
     waitForAssistantBubblesFlushed(timeout?: number, turnId?: string | null): Promise<BubbleWait>;
     handleCancelledGalgameBubbleWait(sequence: number): void;
-    fetchGalgameOptionsForLatestTurn(options?: GalgameHandoff): void;
+    fetchGalgameOptionsForLatestTurn(options?: GalgameHandoff & { reuseExisting?: boolean }): void;
     queuePendingAvatarInteraction(detail: AvatarInteraction): void;
     prepareCompactHistoryDropSubmit(payload: HistoryDrop): boolean;
     cloneMessage(message: HostMessage): HostMessage;
