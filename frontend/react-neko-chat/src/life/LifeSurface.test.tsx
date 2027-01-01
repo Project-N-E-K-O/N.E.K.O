@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { LifeAction, LifeMemoryArticle, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
 import App, { COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS } from '../App';
+import { COMPACT_TOOLBAR_STORAGE_KEY } from '../compact/toolbar/compactToolbarItems';
 import type { ChatMessage } from '../message-schema';
 import { LifeSurface } from './LifeSurface';
 
@@ -762,6 +763,27 @@ it('allows manual exit but never guesses which untagged work attempt succeeded a
   }
 });
 
+it('allows the next untagged work interruption after a confirmed retry and exit', () => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    act(() => vi.advanceTimersByTime(15_001));
+    click('work');
+    push({ op: 'work', result: 'ok', revision: 'started' });
+    click('leisure');
+    push({ op: 'leisure', mode: 'leisure', working: false, result: 'ok', revision: 'stopped' });
+    click('work');
+    click('disable');
+    push({ op: 'work', result: 'ok', revision: 'new-start' });
+    expect(ops()).toEqual(['work', 'work', 'leisure', 'work', 'disable']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('does not replay an expired work interruption when its own receipt arrives late', () => {
   vi.useFakeTimers();
   try {
@@ -1161,6 +1183,87 @@ it.each(['compact', 'full'] as const)('acknowledges only the matching rendered %
   expect(ops()).toEqual(['show_work', 'opened']);
 });
 
+it.each(['pending', 'ok', 'unavailable', 'send failure', 'timeout', 'revision', 'role', 'work'] as const)(
+  'acknowledges only a still-current original during a reservation refresh (%s)', result => {
+    vi.useFakeTimers();
+    try {
+      const appointment = { reserved_for: '2027-01-02', reserved_title: 'Moon' };
+      const id = 'hobby:life:refresh';
+      const cover: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+        blocks: [{ type: 'image', alt: 'Loading cover', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+      push({});
+      const { rerender } = render(<App chatSurfaceMode="full" messages={[]} />);
+      click('toggle');
+      click('show_work');
+      push({ ...appointment, op: 'show_work', result: 'ok', request_id: id });
+      rerender(<App chatSurfaceMode="full" messages={[cover]} />);
+      const image = screen.getByAltText('Loading cover');
+      const observe = watched.get(image)!;
+      observe(true);
+      if (result === 'send failure') send.mockReturnValueOnce(false);
+      click('toggle');
+      expect(ops()).toEqual(['show_work', 'sync']);
+      if (result === 'timeout') act(() => { vi.advanceTimersByTime(15001); });
+      if (result === 'revision') push({ ...appointment, revision: 'r2' });
+      if (result === 'role') push({ ...appointment, lanlan_name: 'B' });
+      if (result === 'work') push({ ...appointment, work: { ...base.work!, key: 'b' } });
+      if (result === 'ok' || result === 'unavailable') push({ ...appointment, op: 'sync', result });
+      Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 300 } });
+      fireEvent.load(image);
+      observe(true);
+      if (['revision', 'role', 'work'].includes(result)) {
+        expect(ops()).toEqual(['show_work', 'sync']);
+      } else {
+        if (result === 'pending') push({ ...appointment, op: 'sync', result: 'ok' });
+        expect(ops()).toEqual(['show_work', 'sync', 'opened']);
+        expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+        expect(watched.has(image)).toBe(false);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([
+  ['show_book', 'unavailable'], ['show_book', 'ok'], ['archive', 'unavailable'], ['archive', 'ok'],
+  ['show_source', 'unavailable'], ['show_source', 'empty'], ['show_source', 'ok'],
+  ['show_source', 'marker'],
+] as const)('keeps a loading original only if %s does not replace it (%s)', (op, result) => {
+  const shelf = { ...archived, can_read_memory: true, can_browse_album: result === 'marker' };
+  push(shelf);
+  const id = 'hobby:life:loading';
+  const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Still loading', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  render(<App chatSurfaceMode="full" messages={[work]} />);
+  click('toggle');
+  click('show_work');
+  push({ ...shelf, op: 'show_work', request_id: id, result: 'ok' });
+  const image = screen.getByAltText('Still loading');
+  const observe = watched.get(image)!;
+  observe(true);
+  click('toggle');
+  if (op === 'show_source') {
+    click(shelf.can_browse_album ? 'album' : 'afternoons');
+    const memory_request = lastMemoryId();
+    if (result === 'marker') deliver(memory_request, { kind: 'unavailable', key: 'missing', position: 2, total: 2 });
+    else if (result !== 'unavailable') deliver(memory_request, result === 'empty' ? null : article);
+    push({ ...shelf, op, result: result === 'unavailable' ? result : 'ok', memory_request });
+    if (result === 'marker') expect(button('album_prev')).toBeEnabled();
+  } else if (op === 'archive') {
+    click(op);
+    push({ ...archived, op, result, archive_request: archiveToken(), archive: result === 'ok' ? newer : undefined });
+  } else {
+    click(op);
+    push({ ...archived, op, result, request_id: result === 'ok' ? 'hobby:life:book' : undefined });
+  }
+  Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 300 } });
+  fireEvent.load(image);
+  observe(true);
+  expect(ops()).toEqual(result === 'ok' ? ['show_work', op] : ['show_work', op, 'opened']);
+  if (result !== 'ok') expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+});
+
 it('waits for the matching cover to be visible after changing layouts', () => {
   push({});
   const id = 'hobby:life:switch';
@@ -1189,7 +1292,7 @@ it('waits for the matching cover to be visible after changing layouts', () => {
   expect(watched.has(original)).toBe(false);
 });
 
-it('observes the replacement original when compact history reopens without a message update', async () => {
+it.each(['collapse', 'preview'])('observes the replacement original after compact history %s without new messages', async reason => {
   push({});
   const id = 'hobby:life:reopen';
   const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
@@ -1202,23 +1305,33 @@ it('observes the replacement original when compact history reopens without a mes
   const key = 'neko.reactChatWindow.compactExportHistoryOpen';
   vi.useFakeTimers();
   try {
-    render(<App chatSurfaceMode="compact" messages={[work]} />);
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify(['screenshot', 'export']));
+    render(<App chatSurfaceMode="compact" compactChatState="input" messages={[work]} />);
     click('toggle');
     click('show_work');
     push({ op: 'show_work', request_id: id, result: 'ok' });
     const first = screen.getByAltText('Reopened');
     const oldObserver = watched.get(first)!;
     oldObserver(true);
-    toggleHistory();
-    // The retiring node is still connected during the closing animation.
-    expect(first).toBeInTheDocument();
+    if (reason === 'preview') {
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      fireEvent.click(document.querySelector('.compact-input-tool-item-export')!);
+      fireEvent.click(document.querySelector('.compact-export-history-export')!);
+      expect(document.querySelector('.compact-export-preview-region')).toBeInTheDocument();
+    } else {
+      toggleHistory();
+      // The retiring node is still connected during the closing animation.
+      expect(first).toBeInTheDocument();
+    }
     expect(watched.has(first)).toBe(false);
     load(first);
     oldObserver(true);
     expect(ops()).toEqual(['show_work']);
     await act(async () => { await vi.advanceTimersByTimeAsync(COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS + 1); });
     expect(first).not.toBeInTheDocument();
-    toggleHistory();
+    if (reason === 'preview') fireEvent.click(document.querySelector('.compact-export-preview-back')!);
+    else toggleHistory();
     const next = screen.getByAltText('Reopened');
     expect(next).not.toBe(first);
     oldObserver(true);
@@ -1234,5 +1347,6 @@ it('observes the replacement original when compact history reopens without a mes
   } finally {
     vi.useRealTimers();
     window.localStorage.removeItem(key);
+    window.localStorage.removeItem(COMPACT_TOOLBAR_STORAGE_KEY);
   }
 });

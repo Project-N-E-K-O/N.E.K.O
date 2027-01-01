@@ -281,7 +281,8 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
         : !album && source && article?.source_title !== source;
       if (article === undefined || invalid) return false;
       setReading({ revision, workKey, source, article, album, cover: false, zoom: false });
-      return true;
+      if (article === null) return 'empty';
+      return article.kind === 'unavailable' ? 'marker' : 'article';
     });
     if (!sent) inbox.current = null;
   }
