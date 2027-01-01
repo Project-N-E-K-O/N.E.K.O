@@ -988,6 +988,7 @@ class ChildTransport:
         self._uplink_token = uplink_token
         self.video_endpoint = video_endpoint
         self._video_busy = threading.Lock()
+        self._video_upload: asyncio.Task | None = None
         self._closed = False
 
     # ── downlink (async, event-loop only) ────────────────────────
@@ -1003,8 +1004,14 @@ class ChildTransport:
         if not self._video_busy.acquire(blocking=False):
             raise RuntimeError("video upload already pending")
         try:
-            return await self._send_video(data, timeout, mime)
+            self._video_upload = asyncio.create_task(self._send_video(data, timeout, mime))
+            return await self._video_upload
+        except asyncio.CancelledError:
+            if self._closed and not asyncio.current_task().cancelling():
+                raise RuntimeError("video transport closed during upload") from None
+            raise
         finally:
+            self._video_upload = None
             self._video_busy.release()
 
     async def _send_video(self, data: Any, timeout: float, mime: str) -> dict:
@@ -1265,6 +1272,13 @@ class ChildTransport:
             self._closed = True
             batcher = getattr(self, "_message_batcher", None)
             self._message_batcher = None
+        # Only the upload's loop may cancel its pending ZMQ operations.
+        upload = getattr(self, "_video_upload", None)
+        if upload is not None:
+            try:
+                upload.get_loop().call_soon_threadsafe(upload.cancel)
+            except RuntimeError:
+                pass  # The plugin thread has already closed its loop.
         batcher_exited = True
         if batcher is not None:
             try:
