@@ -93,6 +93,62 @@ async def test_video_upload_interrupts_pending_reply_on_cross_thread_close(monke
         await asyncio.gather(upload, return_exceptions=True)
 
 
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["timeout", "cancel", "close"])
+async def test_video_upload_drains_stream_read_before_return(monkeypatch, stop):
+    from io import BytesIO
+    from unittest.mock import AsyncMock, MagicMock
+
+    transport = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    transport._closed = False
+    transport._video_busy = threading.Lock()
+    transport._img_lock = threading.Lock()
+    transport._img_sock = None
+    transport.video_endpoint = "inproc://video"
+    transport._uplink_token = "secret"
+    context = MagicMock()
+    socket = context.socket.return_value.__enter__.return_value
+    socket.send = AsyncMock()
+    monkeypatch.setattr(zmq.asyncio.Context, "instance", lambda: context)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    resume = threading.Event()
+    finished = threading.Event()
+
+    class SlowStream(BytesIO):
+        def read(self, count):
+            loop.call_soon_threadsafe(started.set)
+            assert resume.wait(5)
+            chunk = super().read(count)
+            finished.set()
+            return chunk
+
+    stream = SlowStream(b"x")
+    timeout = 0.2 if stop == "timeout" else 120
+    upload = asyncio.create_task(transport.send_video(stream, timeout))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if stop == "cancel":
+            upload.cancel()
+        elif stop == "close":
+            transport.close()
+        async with asyncio.timeout(2):
+            while not upload.done() and not transport._video_upload.cancelling():
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
+        assert not upload.done()
+        assert transport._video_busy.locked()
+    finally:
+        resume.set()
+        outcome, = await asyncio.gather(upload, return_exceptions=True)
+    assert isinstance(outcome, {"timeout": TimeoutError, "cancel": asyncio.CancelledError, "close": RuntimeError}[stop])
+    assert finished.is_set()
+    assert not transport._video_busy.locked()
+    socket.send.assert_not_awaited()
+    stream.close()
+
+
 def _mark_pickle_executed() -> dict[str, object]:
     global _PICKLE_EXECUTED
     _PICKLE_EXECUTED = True

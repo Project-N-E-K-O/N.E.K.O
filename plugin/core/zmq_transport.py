@@ -1015,6 +1015,7 @@ class ChildTransport:
             self._video_busy.release()
 
     async def _send_video(self, data: Any, timeout: float, mime: str) -> dict:
+        from plugin.core.media_io import _run_file_operation
         from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_INPUTS, VIDEO_TYPES
 
         if self._closed or not self.video_endpoint:
@@ -1040,7 +1041,7 @@ class ChildTransport:
                     header = offset.to_bytes(4) + size.to_bytes(4)
                     count = min(VIDEO_CHUNK, size - offset)
                     chunk = (data[offset:offset + count] if isinstance(data, bytes)
-                             else await asyncio.to_thread(data.read, count))
+                             else await _run_file_operation(data.read, count))
                     if len(chunk) != count:
                         raise ValueError("video changed during upload")
                     await sock.send(prefix + header + format_id + chunk)
