@@ -1,4 +1,4 @@
-"""Optional per-role review branches. Only expression can deliver their advice."""
+"""Optional per-role review branches. Each domain has one readout surface."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from . import expression, resources, settings
 from .deliberation import DeliberationRequest, DeliberationService, Evidence
 from .issues import Issue
 from .reasoning_schema import INSTRUCTION
-from .sessions import Leaf, SessionError, SessionHandle
+from .sessions import Leaf, SessionBusy, SessionError, SessionHandle
 
 _SHARE = frozenset({"publish", "share"})
 _SOURCES = ("expression", "specialist", "brainstem")
@@ -28,6 +28,13 @@ class Policy:
     prepare: Callable | None = None
     observe: Callable | None = None
     allow_drift: Callable[[str, str, object, dict], bool] | None = None
+    # A dedicated view owns its selection independently of the current chat turn.
+    # The callback receives no payload. Its reader must revalidate the evidence.
+    view_changed: Callable[[], None] | None = None
+
+    @property
+    def for_chat(self) -> bool:
+        return self.view_changed is None
 
 
 _DEFAULT = Policy()
@@ -63,6 +70,10 @@ class Review:
     answer: int | None = None
     timer: asyncio.TimerHandle | None = None
     watchers: list = field(default_factory=list)
+
+    # Preserve a failed view's local response and deduplication until expiry
+    # without holding any kernel seats or an inference ticket.
+    local_fallback: bool = False
 
 
 def _current(issue: Issue) -> bool:
@@ -166,6 +177,8 @@ class Reviews:
         if previous is not None:
             return previous.issue, None
         for binding in tuple(self.resolvers.values()):
+            if not binding.policy.for_chat:
+                continue
             with suppress(Exception):
                 match = binding.resolve(turn)
                 if isinstance(match, (Issue, Question)):
@@ -181,7 +194,7 @@ class Reviews:
         item = self._reviews.get(request.purpose)
         if item is None or item.serial != request.intent_revision or not self.valid(item):
             return False
-        if self._interrupt_marker is None:
+        if not item.policy.for_chat or self._interrupt_marker is None:
             return True
         # A queued job may run before the transcript's deferred prepare. Match
         # locally without offering a job or running any expression readers.
@@ -199,7 +212,7 @@ class Reviews:
             and item.reload_generation == self.owner.reload_generation
             and (not item.proposed or settings.proposals_enabled())
             and self._reviews.get(item.issue.purpose) is item and _current(item.issue)
-            and self.kernel.can_read(self.owner.root, item.domain, revision=1)
+            and (item.local_fallback or self.kernel.can_read(self.owner.root, item.domain, revision=1))
             and all(not signal.done() for signal, _ in item.watchers)
         )
 
@@ -213,6 +226,11 @@ class Reviews:
         signal.add_done_callback(changed)
         item.watchers.append((signal, changed))
 
+    def _notify_view(self, item):
+        if item.policy.view_changed is not None and not self._closed and self.owner.current():
+            with suppress(Exception):
+                item.policy.view_changed()
+
     def _drop(self, item, *, withdraw=True):
         if self._reviews.get(item.issue.purpose) is not item:
             return
@@ -224,11 +242,16 @@ class Reviews:
             self._withdrawn.append((item.issue.purpose, item.issue.key))
         if item.timer is not None:
             item.timer.cancel()
+        if not item.local_fallback:
+            self._release(item)
+        item.status = "stale"
+        self._notify_view(item)
+
+    def _release(self, item):
         for signal, callback in item.watchers:
             signal.remove_done_callback(callback)
         item.watchers.clear()
         self._service.cancel(item.request_id)
-        item.status = "stale"
         for handle in (item.domain, item.reasoning):
             with suppress(SessionError):
                 self.kernel.destroy(handle)
@@ -244,17 +267,26 @@ class Reviews:
         else:
             item.timer = asyncio.get_running_loop().call_later(delay, self._expire, item)
 
-    def offer(self, issue: Issue, *, source: str, proposed: bool = False) -> Review | None:
+    def active(self, purpose: str) -> Review | None:
+        """Read or retire a prior review without ever admitting a new one."""
+        item = self._reviews.get(purpose)
+        if item is not None and not self.valid(item):
+            self._drop(item)
+            return None
+        return item
+
+    def offer(
+        self, issue: Issue, *, source: str, proposed: bool = False, raise_on_busy: bool = False,
+    ) -> Review | None:
         if (self._closed or not self.owner.current() or not settings.deliberation_enabled()
                 or source not in _SOURCES or not isinstance(issue, Issue) or not issue.well_formed()
                 or not _current(issue) or (proposed and (
                     source != "expression" or not settings.proposals_enabled()))):
             return None
         explicit = source == "expression" and not proposed
-        existing = self._reviews.get(issue.purpose)
-        if existing is not None and not self.valid(existing):
-            self._drop(existing)
-            existing = None
+        binding = self.resolvers.get(issue.purpose)
+        policy = binding.policy if binding else _DEFAULT
+        existing = self.active(issue.purpose)
         if existing is not None and issue.key == existing.issue.key:
             if not existing.issue.matches(issue):
                 return None
@@ -265,28 +297,38 @@ class Reviews:
                 if explicit:
                     existing.proposed = False
                     self._service.prioritize_pending(existing.request_id)
-                if source == "expression":
+                if source == "expression" and existing.policy.for_chat:
                     self._select(existing, issue)
                 return existing
+        # Desk and clock observations can join the user's exact evidence.
+        # They cannot start or replace a review for a dedicated view.
+        if not explicit and not policy.for_chat:
+            return None
         if not explicit and (issue.purpose, issue.key) in self._withdrawn:
             return None
         if existing is not None:
             if proposed:
                 return None
             self._drop(existing)
+        # A manual shelf request is explicit for inference admission, but
+        # its optional display must yield both seats to foreground tools.
+        preemptible = proposed or not policy.for_chat
         try:
             domain, reasoning = self.kernel.fork_group(
                 self.owner.root, (
-                    Leaf(issue.kind, 0 if proposed else 60, 4096,
+                    Leaf(issue.kind, 0 if preemptible else 60, 4096,
                          {"facts": [list(fact) for fact in issue.facts]}),
-                    Leaf("deliberation", 0 if proposed else 40, 8192),
+                    Leaf("deliberation", 0 if preemptible else 40, 8192),
                 ),
-                permissions=_SHARE, ttl=issue.remaining(), preemptible=proposed,
+                permissions=_SHARE, ttl=issue.remaining(), preemptible=preemptible,
             )
+        except SessionBusy:
+            # Only a refusal before registration proves there was no dispatch.
+            if explicit and raise_on_busy:
+                raise
+            return None
         except SessionError:
             return None
-        binding = self.resolvers.get(issue.purpose)
-        policy = binding.policy if binding else _DEFAULT
         item = Review(
             issue, next(self._serial), domain, reasoning, {source}, proposed,
             reload_generation=self.owner.reload_generation, policy=policy,
@@ -316,7 +358,7 @@ class Reviews:
             task = asyncio.create_task(self._collect(item, ticket), name="role-review")
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
-            if source == "expression":
+            if source == "expression" and policy.for_chat:
                 self._select(item, issue)
             return item
         except Exception:
@@ -331,6 +373,10 @@ class Reviews:
             return
         item.status = result.status
         if result.advice is None:
+            if not item.policy.for_chat:
+                self._release(item)
+                item.local_fallback = True
+            self._notify_view(item)
             return
         data = asdict(result.advice)
         data["depends_on"] = list(result.advice.depends_on)
@@ -341,6 +387,7 @@ class Reviews:
                 item.reasoning, data, expected_revision=0, ttl=item.issue.remaining(),
             )
             self._watch(item, item.reasoning, item.answer)
+            self._notify_view(item)
         except SessionError:
             self._drop(item)
 
@@ -494,7 +541,7 @@ class Reviews:
             self._subject = None
         self._interrupt_marker = None
         for item in tuple(self._reviews.values()):
-            if item is not keep:
+            if item is not keep and (self._closed or item.policy.for_chat):
                 self._drop(item)
 
     def interrupt(self):

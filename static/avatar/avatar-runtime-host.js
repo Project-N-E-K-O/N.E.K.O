@@ -36,6 +36,11 @@
 
     const AVATAR_KINDS = Object.freeze(['live2d', 'vrm', 'mmd', 'pngtuber']);
     const AVATAR_KIND_SET = new Set(AVATAR_KINDS);
+    // Normalized gaze (positive Y is up). A break stays quiet without
+    // pretending that the character is still working on a manuscript.
+    const DESK = Object.freeze({ x: -0.24, y: -0.48, idleSpeed: 0.5 });
+    const BREAK = Object.freeze({ x: -0.32, y: -0.09, idleSpeed: 0.5 });
+    const WORK_MOTION_CHECK = Object.freeze({ forWorkPose: true });
 
     const REQUIRED_FRAME_PACING_METHODS = Object.freeze([
         '_enterIdleTickMode',
@@ -204,6 +209,30 @@
         function getActiveManager() {
             const adapter = getActiveAdapter();
             return adapter ? (safeCall(() => adapter.getManager(), `${adapter.kind}.getManager`) || null) : null;
+        }
+
+        // Read only this window's current role. Nothing to save or restore,
+        // even when the user changes tracking preferences during work.
+        function getWorkPose(manager) {
+            const surface = win?.__nekoLifeSurface;
+            if (surface?.mode !== 'work' || isDestroyed || !surface.lanlan_name || win.nekoWindowRole?.leaving
+                || win.appState?.isSwitchingCatgirl || surface.lanlan_name !== win.lanlan_config?.lanlan_name
+                || win.isInTutorial || win.nekoYuiGuideFaceForwardLock
+                || doc?.body?.classList?.contains?.('neko-game-active')
+                || doc?.body?.classList?.contains?.('neko-gal-curtain-on')) return null;
+            if (manager) {
+                if (activeKind && adapters.get(activeKind)?.getManager() !== manager) return null;
+                if (manager._embed || manager._renderingPaused || manager._isDraggingModel || manager.currentModel?.dragging
+                    || manager.isDragging || manager.interaction?.isDragging || manager._dragState
+                    || manager._touchZoomState || manager._parameterEditingMode || manager._currentClickEffectId
+                    || manager.hasActiveActionMotion?.(manager.currentModel, WORK_MOTION_CHECK)
+                    || (manager.animation?.vrmaIsPlaying && !manager.animation.isIdleAnimation)
+                    || manager.animationModule?.isPaused || manager._currentAnimationMode === 'dance'
+                    || manager.layeredTransientSlots?.length || manager.layeredAssetActionActive
+                    || manager.layeredStateReturnTimer) return null;
+                if (!win.NekoFaceBridge?.holding && manager.isAvatarPerformanceCapabilityLocked?.('lookAt')) return null;
+            }
+            return surface.working === true ? DESK : BREAK;
         }
 
         function registerAdapter(adapter) {
@@ -1028,6 +1057,7 @@
             getLatestRequestedKind: () => latestRequestedKind,
             getActiveAdapter,
             getActiveManager,
+            getWorkPose,
             getActiveMeta: () => (activeMeta ? Object.assign({}, activeMeta) : null),
             getSwitchToken: () => switchToken,
             forActive,

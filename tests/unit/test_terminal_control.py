@@ -392,6 +392,71 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch, scopes_
     await _close((a, a_task), (b, b_task))
 
 
+@pytest.mark.asyncio
+async def test_studio_actions_and_originals_stay_with_the_actual_controller(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from starlette.websockets import WebSocketState
+
+    from main_logic.core.turn import TurnMixin
+    from main_logic.role_runtime import runtime
+    from utils import preferences
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.delenv("NEKO_HOBBIES", raising=False)
+    settings = {"companionHobbies": True}
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings_snapshot", AsyncMock(
+        return_value=SimpleNamespace(revision=1, settings=settings),
+    ))
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings", AsyncMock(return_value=settings))
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
+    manager.render_chat_blocks = TurnMixin.render_chat_blocks.__get__(manager)
+    owner = runtime.get_runtime(manager)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    a.client_state = b.client_state = WebSocketState.CONNECTED
+
+    def views(page):
+        return [frame for frame in page.frames() if frame.get("type") == "life_surface"]
+
+    async def request(page, op, revision=None):
+        count = len(views(page))
+        page.push({"action": "life_surface", "op": op, "revision": revision})
+        await _until(lambda: len(views(page)) > count)
+        return views(page)[-1]
+
+    try:
+        await _controller_grant(a, True, b)
+        # The desktop pages subscribe to visit updates even during ordinary chat.
+        setattr(a, VISIT_SOCKET_BOUND_ATTR, True)
+        original = await request(a, "sync")
+        assert not list(tmp_path.rglob("*.sqlite3"))
+        with monkeypatch.context() as visit:
+            visit.setattr(websocket_router, "_visit_owns_input", lambda name: True)
+            a.push({"action": "life_surface", "op": "work", "revision": original["revision"]})
+            a.push({"action": "ping"})
+            await _until(lambda: any(f["type"] == "pong" for f in a.frames()))
+            assert not owner.component("work").mode and views(a) == [original]
+        b.push({"action": "life_surface", "op": "work", "revision": original["revision"]})
+        picked = await request(a, "choose_cover", original["revision"])
+        assert not picked["working"] and picked["work"]["kind"] == "cover"
+        shown = await request(a, "show_work", picked["revision"])
+        assert shown["result"] == "ok"
+        assert any(frame.get("type") == "chat_blocks" and frame.get("request_id") == shown["request_id"]
+                   for frame in a.frames())
+        await _hand_over(a, b)
+        assert not views(b) and not any(frame.get("type") == "chat_blocks" for frame in b.frames())
+        transferred = await request(b, "sync")
+        assert transferred["revision"] != picked["revision"]
+        assert (await request(b, "work", picked["revision"]))["result"] == "stale"
+        assert not manager.calls and not manager.statuses and not owner.input_revision
+    finally:
+        await _close((a, a_task), (b, b_task))
+        await owner.aclose()
+
+
 def test_sync_admission_tracks_controller_and_reader_without_starting_senders(monkeypatch) -> None:
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     manager = _Manager()

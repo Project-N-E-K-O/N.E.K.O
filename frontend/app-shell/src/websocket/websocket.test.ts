@@ -539,6 +539,213 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(errors).not.toHaveBeenCalled();
     });
 
+    it('binds the studio to the live role, revision and controller without touching chat', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate, errors } = renderer(pathname, '', doc);
+        let readonly = false;
+        Object.assign(host, {
+            nekoTerminalControl: {
+                urlQuery: () => 'tid=local', isReadonly: () => readonly,
+                receive: (msg: { role: string }) => { readonly = msg.role === 'readonly'; },
+            },
+        });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const requests = () => socket.sent.map(frame => JSON.parse(frame)).filter(frame => frame.action === 'life_surface');
+        expect(requests()).toEqual([{ action: 'life_surface', op: 'sync' }]);
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const frame = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'work', work: null, working: false, discover: false };
+        socket.deliver(frame);
+        const first = snapshot();
+        expect(first).toEqual(frame);
+        socket.deliver({ ...frame, lanlan_name: '乙' });
+        expect(snapshot()).toBe(first);
+        expect(host.appWebSocket.sendLifeAction(first, { op: 'compare' })).toBe(true);
+        socket.deliver({ ...frame, revision: 'b' });
+        expect(host.appWebSocket.sendLifeAction(first, { op: 'review' })).toBe(false);
+        const second = snapshot();
+        socket.deliver({ type: 'terminal_control', event: 'role', role: 'readonly' });
+        expect(snapshot()).toBeNull();
+        expect(host.appWebSocket.sendLifeAction(second, { op: 'reserve' })).toBe(false);
+        expect(requests().slice(1)).toEqual([{ action: 'life_surface', op: 'compare', revision: 'a' }]);
+        socket.deliver({ type: 'terminal_control', event: 'role', role: 'controller' });
+        expect(requests().at(-1)).toEqual({ action: 'life_surface', op: 'sync' });
+        const finished = { ...frame, mode: 'leisure', work: { key: 'same', complete: true, kind: 'cover', title: 'A', stage: 4 } };
+        socket.deliver({ ...finished, discover: true });
+        socket.deliver({ ...finished, revision: 'new-day' });
+        expect(snapshot().discover).toBe(true);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(true);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(false);
+        socket.deliver({ ...finished, revision: 'new-day' });
+        expect(snapshot().discover).toBe(false);
+        socket.deliver({ ...finished, discover: true });
+        socket.deliver({ ...finished, work: { ...finished.work, key: 'different' } });
+        expect(snapshot().discover).toBe(false);
+        socket.onclose();
+        expect(snapshot()).toBeNull();
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('refreshes an existing studio once on handback without losing a pending discovery', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate, errors } = renderer(pathname, '', doc);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const syncs = () => socket.sent.map(frame => JSON.parse(frame))
+            .filter(frame => frame.action === 'life_surface' && frame.op === 'sync');
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const visit = (action: string, visit_id = 'first') =>
+            socket.deliver({ type: 'visit_state_change', action, visit_id, side: 'host' });
+        const live = { type: 'life_surface', revision: 'before', lanlan_name: '猫', mode: 'leisure',
+            creation_enabled: true, plan: { status: 'ready' } };
+        socket.deliver(live);
+        const before = snapshot();
+        for (const action of ['started', 'ending_soon', 'wrap_up']) visit(action);
+        expect(syncs()).toHaveLength(1);
+        visit('ending');
+        expect(syncs()).toHaveLength(2);
+        expect(snapshot()).toBe(before);
+        socket.deliver({ ...live, revision: 'after', creation_enabled: false, plan: null });
+        visit('ending');
+        visit('ended');
+        expect(syncs()).toHaveLength(2);
+        expect(snapshot()).toMatchObject({ revision: 'after', creation_enabled: false, plan: null });
+        expect(host.appWebSocket.sendLifeAction(before, { op: 'review' })).toBe(false);
+
+        const finished = { ...live, plan: null, work: { key: 'same', complete: true, kind: 'cover' } };
+        socket.deliver({ ...finished, discover: true });
+        visit('ended', 'early-exit');
+        expect(syncs()).toHaveLength(3);
+        socket.deliver({ ...finished, revision: 'same-work', discover: false });
+        expect(snapshot().discover).toBe(true);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(true);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(false);
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('restores a missing studio once when a visit hands input back on the same socket', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate, errors } = renderer(pathname, '', doc);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const syncs = (ws: Socket) => ws.sent.map(frame => JSON.parse(frame))
+            .filter(frame => frame.action === 'life_surface');
+        const visit = (ws: Socket, action: string, visit_id = 'a') =>
+            ws.deliver({ type: 'visit_state_change', action, visit_id, side: 'host' });
+        // The initial sync goes unanswered while the visit owns input.
+        for (const action of ['started', 'departed', 'ending_soon', 'wrap_up', 'voice_off']) visit(socket, action);
+        visit(socket, 'ended', '');
+        expect(syncs(socket)).toEqual([{ action: 'life_surface', op: 'sync' }]);
+        visit(socket, 'ending');
+        expect(syncs(socket)).toHaveLength(2);
+        visit(socket, 'ending');
+        visit(socket, 'ended');
+        expect(syncs(socket)).toHaveLength(2);
+
+        // A failed send cannot consume the fallback 'ended' for this visit.
+        vi.spyOn(socket, 'send').mockImplementationOnce(() => { throw new Error('unavailable'); });
+        visit(socket, 'ending', 'failed-send');
+        visit(socket, 'ended', 'failed-send');
+        expect(syncs(socket)).toHaveLength(3);
+
+        // No 'ending' for an admission failure. An old connection cannot
+        // consume the handback or trigger the new connection's subscription.
+        socket.readyState = 3;
+        host.connectWebSocket();
+        const next = state.socket!;
+        next.open();
+        visit(socket, 'ended', 'b');
+        expect(syncs(socket)).toHaveLength(3);
+        expect(syncs(next)).toHaveLength(1);
+        visit(next, 'ended', 'b');
+        expect(syncs(next)).toHaveLength(2);
+        // Promotion has its own sync. A delayed ended must not double it.
+        let readonly = false;
+        Object.assign(host, { nekoTerminalControl: {
+            isReadonly: () => readonly,
+            receive: (msg: { role: string }) => { readonly = msg.role === 'readonly'; },
+        } });
+        next.deliver({ type: 'terminal_control', event: 'role', role: 'readonly' });
+        visit(next, 'ending', 'd');
+        expect(syncs(next)).toHaveLength(2);
+        next.deliver({ type: 'terminal_control', event: 'role', role: 'controller' });
+        visit(next, 'ended', 'd');
+        expect(syncs(next)).toHaveLength(3);
+        // A live shelf refreshes at ending. Promotion then needs its own
+        // snapshot, but a delayed ended must not trigger a third request.
+        next.deliver({ type: 'life_surface', revision: 'again', lanlan_name: '猫', mode: 'work' });
+        visit(next, 'ending', 'e');
+        expect(syncs(next)).toHaveLength(4);
+        next.deliver({ type: 'terminal_control', event: 'role', role: 'readonly' });
+        next.deliver({ type: 'terminal_control', event: 'role', role: 'controller' });
+        visit(next, 'ended', 'e');
+        expect(syncs(next)).toHaveLength(5);
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('merges visit handback with socket restoration and discards it on a new role', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate } = renderer(pathname, '', doc);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        const syncs = (ws: Socket) => ws.sent.map(frame => JSON.parse(frame))
+            .filter(frame => frame.action === 'life_surface');
+        const visit = (action: string, visit_id: string) =>
+            socket.deliver({ type: 'visit_state_change', action, visit_id });
+        const settle = () => {
+            Object.assign(state, { isSwitchingCatgirl: false });
+            host.dispatchEvent({ type: 'neko-character-switch-settled', detail: null });
+        };
+        socket.open();
+        Object.assign(state, { isSwitchingCatgirl: true });
+        visit('ending', 'first');
+        expect(syncs(socket)).toHaveLength(1);
+        state.socket = null;
+        host.appWebSocket.syncLifeSurface();
+        state.socket = socket;
+        host.appWebSocket.syncLifeSurface();
+        settle();
+        visit('ended', 'first');
+        expect(syncs(socket)).toHaveLength(2);
+
+        // A failed switch can also leave the live studio and socket intact.
+        socket.deliver({ type: 'life_surface', revision: 'live', lanlan_name: '猫', mode: 'work' });
+        Object.assign(state, { isSwitchingCatgirl: true });
+        visit('ending', 'deferred');
+        visit('ended', 'deferred');
+        expect(syncs(socket)).toHaveLength(2);
+        settle();
+        expect(syncs(socket)).toHaveLength(3);
+        visit('ended', 'deferred');
+        expect(syncs(socket)).toHaveLength(3);
+
+        Object.assign(state, { isSwitchingCatgirl: true });
+        visit('ending', 'second');
+        socket.readyState = 3;
+        host.lanlan_config.lanlan_name = '乙';
+        host.connectWebSocket();
+        const next = state.socket!;
+        next.open();
+        settle();
+        visit('ended', 'second');
+        expect(syncs(socket)).toHaveLength(3);
+        expect(syncs(next)).toHaveLength(1);
+    });
+
     it('keeps browser pairing on the live controlling window and clears it on handover', () => {
         const { host, state, activate, errors } = renderer(pathname);
         const pairing = { reset: vi.fn(), receive: vi.fn() };

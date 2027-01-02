@@ -158,18 +158,21 @@ class VRMAnimation {
         }
     }
 
-    update(delta) {
+    update(delta, idleSpeed = 1) {
         const safeDelta = (delta <= 0 || delta > VRMAnimation.MAX_DELTA_THRESHOLD)
             ? VRMAnimation.DEFAULT_FRAME_DELTA
             : delta;
-        const updateDelta = safeDelta * this.playbackSpeed;
 
         if (this.vrmaIsPlaying && this.vrmaMixer) {
-            this.vrmaMixer.update(updateDelta);
+            // Fades use mixer time and must finish before the outgoing action's cleanup timer.
+            if (this.currentAction) {
+                this.currentAction.timeScale = this.playbackSpeed * (this.isIdleAnimation ? idleSpeed : 1);
+            }
+            this.vrmaMixer.update(safeDelta);
             this._refreshPoseAfterMixerUpdate();
         }
         if (this.lipSyncActive && this.analyser) {
-            this._updateLipSync(updateDelta);
+            this._updateLipSync(safeDelta);
         } else {
             const model = this.manager.currentModel;
             const mouthOpen = window.appMutedLipSync?.mouthOpenFor('vrm', model);
@@ -609,7 +612,7 @@ class VRMAnimation {
         newAction.setLoop(options.loop ? window.THREE.LoopRepeat : window.THREE.LoopOnce);
         newAction.clampWhenFinished = true;
         this.playbackSpeed = (options.timeScale !== undefined) ? options.timeScale : 1.0;
-        newAction.timeScale = 1.0;
+        newAction.timeScale = this.playbackSpeed;
 
         return newAction;
     }

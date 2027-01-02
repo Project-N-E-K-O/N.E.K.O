@@ -3038,8 +3038,10 @@ async def _init_character_resources(
     if (old_websocket is not None and current is not None and current is not mgr
             and current.websocket is old_websocket and role_runtime_enabled()):
         from main_logic.role_runtime.install_work import send_action_state
+        from main_routers.websocket_router import dispatch_studio
 
         await send_action_state(current, old_websocket)
+        dispatch_studio(current, old_websocket)
 
 
 async def _stop_character_thread(k: str):

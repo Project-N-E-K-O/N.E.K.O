@@ -1415,6 +1415,7 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
     const adapterSource = flatDomainScript('static/app/app-chat-adapter.js');
 
     const createdSockets = [];
+    let lifeResets = 0;
     class FakeWebSocket {
         constructor(url) {
             this.url = url;
@@ -1466,6 +1467,7 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
         Event: class Event { constructor(type) { this.type = type; } },
         WebSocket: FakeWebSocket,
         S,
+        services: { life: { reset() { lifeResets += 1; } } },
         console: { log() {}, warn() {}, error() {} },
         Date,
         setTimeout: () => 1,
@@ -1503,6 +1505,7 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
     };
     connectWebSocket();
     assert.equal(createdSockets.length, 0);
+    assert.equal(lifeResets, 0, 'reusing the same socket must keep the studio intact');
     assert.equal(pipeline.getSnapshot().spokenText, '断线前的口播摘要。');
     assert.equal(pipeline.getSnapshot().spokenSplit, true);
 
@@ -1510,6 +1513,7 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
     S.socket = null;
     connectWebSocket();
     assert.equal(createdSockets.length, 1);
+    assert.equal(lifeResets, 1, 'a new socket must reset the studio once');
     assert.equal(pipeline.getSnapshot().spokenText, '', 'new WebSocket connection must clear spokenText via pipeline');
     assert.equal(pipeline.getSnapshot().spokenSplit, false, 'new WebSocket connection must clear spokenSplit via pipeline');
 });

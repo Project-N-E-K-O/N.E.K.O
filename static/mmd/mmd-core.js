@@ -1203,12 +1203,14 @@ class MMDCore {
         try { if (m.interaction && m.interaction.isDragging) return true; } catch (_) {}
         try {
             const cf = m.cursorFollow;
-            if (cf && cf.enabled) {
-                // 时间戳 0 是合法值（performance.now() 起点），不能用真值判断
-                if (Number.isFinite(cf._lastPointerMoveTs) && (performance.now() - cf._lastPointerMoveTs) < MMD_INTERACTIVE_FPS_HOLD_MS) return true;
-                // 头部朝向还没收敛完：保持满帧到位
-                if (Math.abs((cf._targetYaw || 0) - (cf._currentYaw || 0)) > 0.02 ||
-                    Math.abs((cf._targetPitch || 0) - (cf._currentPitch || 0)) > 0.02) return true;
+            if (cf && (cf.enabled || cf._deskGaze)) {
+                // 工作姿态独立于鼠标开关。此时鼠标移动只供退出后恢复跟随。
+                if (!cf._deskGaze && Number.isFinite(cf._lastPointerMoveTs)
+                    && performance.now() - cf._lastPointerMoveTs < MMD_INTERACTIVE_FPS_HOLD_MS) return true;
+                const yaw = cf._deskGaze ? cf._deskYaw : cf._targetYaw;
+                const pitch = cf._deskGaze ? cf._deskPitch : cf._targetPitch;
+                if (Math.abs((yaw || 0) - (cf._currentYaw || 0)) > 0.02 ||
+                    Math.abs((pitch || 0) - (cf._currentPitch || 0)) > 0.02) return true;
             }
         } catch (_) {}
         try {
@@ -1316,8 +1318,10 @@ class MMDCore {
         // ── MMD 标准更新顺序：动画 → IK/Grant → 鼠标跟踪 → 物理 ──
 
         // 1. 更新动画（骨骼关键帧）
+        const workPose = window.AvatarRuntimeHost?.getWorkPose?.(this.manager);
         if (this.manager.animationModule && this.manager.animationModule.isPlaying) {
-            this.manager.animationModule.update(clampedDelta);
+            const idle = this.manager._currentAnimationMode === 'idle';
+            this.manager.animationModule.update(workPose && idle ? clampedDelta * workPose.idleSpeed : clampedDelta);
         }
 
         // 2. IK/Grant 求解（仅在无动画静止状态执行，暂停时跳过）
@@ -1336,7 +1340,7 @@ class MMDCore {
 
         // 3. 更新鼠标跟踪（在物理之前，让 kinematic 骨骼到位）
         if (this.manager.cursorFollow) {
-            this.manager.cursorFollow.update(clampedDelta);
+            this.manager.cursorFollow.update(clampedDelta, workPose);
         }
 
         // 4. 更新物理（库内部有 substep）

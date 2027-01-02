@@ -2929,6 +2929,7 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
   const oncloseEnd = WEBSOCKET_SRC.indexOf(oncloseEndAnchor, oncloseStart);
   assert.ok(oncloseStart >= 0 && oncloseEnd > oncloseStart, 'failed to slice S.socket.onclose');
   const oncloseSlice = WEBSOCKET_SRC.slice(oncloseStart, oncloseEnd + oncloseEndAnchor.length);
+  let lifeResets = 0;
   wsState.socket = {};
   if (typeof h.window.t !== 'function') h.window.t = (k) => k;
   vm.runInNewContext(
@@ -2959,6 +2960,7 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
     })()`,
     {
       S: wsState,
+      services: { life: { reset() { lifeResets += 1; } } },
       window: h.window,
       document: { getElementById() { return null; } },
       console: { log() {}, warn() {} },
@@ -2973,6 +2975,7 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
     },
   );
 
+  assert.equal(lifeResets, 1, 'socket_close must reset the studio once');
   assert.equal(wsState.suppressAssistantStreamUntilNextSession, false, 'P2: socket_close must NOT latch suppressAssistantStreamUntilNextSession');
   assert.equal(h.I.state.turnLifecycle, null, 'P2: socket_close must clear turnLifecycle');
   assert.equal(pipeline.getSnapshot().turnId, null, 'P2: socket_close must clear pipeline turnId');
@@ -3039,6 +3042,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   const oncloseSlice = WEBSOCKET_SRC.slice(oncloseStart, oncloseEnd + oncloseEndAnchor.length);
 
   const runDisconnect = (wsState) => {
+    let lifeResets = 0;
     wsState.socket = {};
     if (typeof h.window.t !== 'function') h.window.t = (k) => k;
     vm.runInNewContext(
@@ -3069,6 +3073,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
       })()`,
       {
         S: wsState,
+        services: { life: { reset() { lifeResets += 1; } } },
         window: h.window,
         document: { getElementById() { return null; } },
         console: { log() {}, warn() {} },
@@ -3082,6 +3087,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
         String,
       },
     );
+    assert.equal(lifeResets, 1, 'socket_close must reset the studio once');
   };
 
   // --- Case 1: Post-turn_end realistic queue sleeping 2000ms between sentences ---

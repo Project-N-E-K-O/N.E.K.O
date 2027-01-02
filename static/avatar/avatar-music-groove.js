@@ -252,6 +252,7 @@
         try {
             if (lockedAway(manager)) return 0;
         } catch (_) { return 0; }
+        if (feed.mode !== 'game' && window.AvatarRuntimeHost?.getWorkPose?.(manager)) return 0.18;
         return speaking > 0 ? 0.35 : 1;
     }
 

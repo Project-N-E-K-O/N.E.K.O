@@ -1,6 +1,7 @@
 import { act, fireEvent, waitFor } from '@testing-library/react';
 import script from '../../../../static/tutorial/yui15/chat.js?raw';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { LifeAction, LifeSnapshot } from '@neko/shared-contracts';
 import { mount, unmount } from '../export';
 import type { ChatWindowProps } from '../App';
 
@@ -181,6 +182,47 @@ it('limits captions to the mounted practice step and clears them on replacement'
 });
 
 for (const mode of ['compact','full'] as const) {
+  it(mode + ' finishes a real stop requested before entering local practice', async () => {
+    const idle = { type: 'life_surface', lanlan_name: 'A', revision: 'r1', mode: 'leisure',
+      working: false, creation_enabled: true, creation_locked: false };
+    const send = vi.fn((_view: LifeSnapshot, _action: LifeAction) => true);
+    vi.stubGlobal('__nekoLifeSurface', idle);
+    vi.stubGlobal('appWebSocket', { sendLifeAction: send });
+    start(mode);
+    for (const op of ['toggle', 'work', 'leisure']) fireEvent.click(find('[data-life-action="' + op + '"]'));
+    const work = send.mock.calls[0][1];
+    if (work.op !== 'work') throw new Error('Expected a work request');
+    const preview = step('view');
+    await ready('view');
+    await preview;
+    expect(root.querySelector('[data-life-action]')).toBeNull();
+    act(() => {
+      Reflect.set(window, '__nekoLifeSurface', { ...idle, revision: 'r2', op: 'work',
+        mode: 'work', result: 'ok', work_request: work.work_request });
+      window.dispatchEvent(new Event('neko:life-surface'));
+    });
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: 'leisure' });
+    finish();
+    expect(send.mock.calls.map(([, action]) => action.op)).toEqual(['work', 'leisure']);
+  });
+
+  it(mode + ' keeps the live studio out of practice and restores it on exit', async () => {
+    vi.stubGlobal('__nekoLifeSurface', {
+      type: 'life_surface', lanlan_name: 'A', revision: 'r1', mode: 'work',
+      working: true, discover: false, creation_enabled: true, creation_locked: false,
+      work: { key: 'a', kind: 'cover', title: 'Moon', complete: false, stage: 1 },
+    });
+    start(mode);
+    const studio = () => root.querySelector('[data-life-action="toggle"]');
+    expect(studio()).toBeInTheDocument();
+    const preview = step('view');
+    await ready('view');
+    await preview;
+    expect(studio()).toBeNull();
+    finish();
+    expect(studio()).toBeInTheDocument();
+  });
+
   it(mode + ' presents live speech without changing the input, transcript or receipt', async () => {
     start(mode);
     fireEvent.change(find('.composer-input'), { target: { value: 'ordinary draft' } });

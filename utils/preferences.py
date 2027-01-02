@@ -15,13 +15,13 @@
 import asyncio
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
 import threading
 import time
-from typing import Dict, Any, Optional, List
+from typing import Callable, Dict, Any, Optional, List
 
 from utils.config_manager import get_config_manager
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
@@ -86,12 +86,13 @@ def suppress_preferences_write_generation_bump():
         _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.reset(token)
 
 
-def _bump_preferences_write_generation() -> None:
+def _bump_preferences_write_generation() -> int | None:
     global _preferences_write_generation
     if _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.get():
-        return
+        return None
     with _preferences_write_generation_lock:
         _preferences_write_generation += 1
+        return _preferences_write_generation
 
 
 def get_preferences_write_generation() -> int:
@@ -583,6 +584,8 @@ class ConversationSettingsSnapshot:
     revision: int
     asr_decision: Optional[Dict[str, Any]]
     reset: bool = False
+    # Local ordering evidence from a locked read or commit. Never part of the file or API.
+    write_generation: int | None = field(default=None, kw_only=True, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -797,9 +800,18 @@ async def aload_global_conversation_settings(*, strict: bool = False, work_defau
 
 
 async def aload_global_conversation_settings_snapshot(
-    *, strict: bool = False
+    *, strict: bool = False, work_default: bool = False, locked: bool = False
 ) -> ConversationSettingsSnapshot:
     """Async wrapper for the versioned conversation-settings read."""
+    if locked:
+        def committed_snapshot():
+            with _locked_preferences_store(attribute=False):
+                snapshot = _read_conversation_snapshot(strict=strict, work_default=work_default)
+                return replace(snapshot, write_generation=get_preferences_write_generation())
+
+        return await asyncio.to_thread(committed_snapshot)
+    if work_default:
+        return await asyncio.to_thread(_read_conversation_snapshot, strict=strict, work_default=True)
     return await asyncio.to_thread(
         load_global_conversation_settings_snapshot,
         strict=strict,
@@ -1042,8 +1054,11 @@ def save_global_conversation_settings_versioned(
     asr_decision: Optional[Dict[str, Any]] = None,
     full_snapshot: bool = False,
     audit_origin: str = "user",
+    still_current: Optional[Callable[[], bool]] = None,
 ) -> ConversationSettingsWriteResult:
-    """Compare-and-set a partial conversation-settings update."""
+    """Compare-and-set a partial update. The optional guard runs in the writer
+    under the store lock and must only read in-memory state without blocking.
+    """
     empty_snapshot = ConversationSettingsSnapshot(
         settings={}, revision=0, asr_decision=None
     )
@@ -1119,6 +1134,10 @@ def save_global_conversation_settings_versioned(
                         changed = True
                     global_pref[_CONVERSATION_SETTINGS_ASR_DECISION_KEY] = legacy_decision
 
+            # The window may have been replaced while waiting for the file.
+            # Reject before committing either the settings or a write notice.
+            if still_current is not None and still_current() is not True:
+                return ConversationSettingsWriteResult(success=False, conflict=False, snapshot=current)
             if changed:
                 if current.revision >= MAX_SAFE_CONVERSATION_SETTINGS_REVISION:
                     return ConversationSettingsWriteResult(
@@ -1129,10 +1148,13 @@ def save_global_conversation_settings_versioned(
                 global_pref[_CONVERSATION_SETTINGS_REVISION_KEY] = current.revision + 1
                 _save_user_preferences_unlocked(data)
 
+            generation = None
             if changed or (audit_origin == "user" and bool(validated)):
-                _bump_preferences_write_generation()
+                generation = _bump_preferences_write_generation()
 
             snapshot = _snapshot_from_preferences_data(data) if changed else current
+            if generation is not None:
+                snapshot = replace(snapshot, write_generation=generation)
             if changed and any(key.startswith("proactive") for key in validated):
                 # A proactive source switched on may need an SDK startup warmup skipped
                 # (bilibili_api). Non-blocking; a no-op outside main_server.

@@ -23,6 +23,16 @@ const LOCALES = {
 describe('react-neko-chat i18n locale keys (C12-001)', () => {
   const originalWindowT = (globalThis as { window?: { t?: (key: string) => string } }).window?.t;
 
+  function setTestLocale(payload: (typeof LOCALES)[keyof typeof LOCALES]) {
+    (window as unknown as { t: (key: string) => string }).t = (key) => {
+      const resolved = key.split('.').reduce<unknown>(
+        (acc, part) => (acc && typeof acc === 'object' ? (acc as Record<string, unknown>)[part] : undefined),
+        payload,
+      );
+      return typeof resolved === 'string' ? resolved : key;
+    };
+  }
+
   afterEach(() => {
     if (typeof window !== 'undefined') {
       if (originalWindowT === undefined) {
@@ -41,16 +51,31 @@ describe('react-neko-chat i18n locale keys (C12-001)', () => {
       expect(typeof chat.exportActionFailed, `${lang} chat.exportActionFailed`).toBe('string');
       expect(chat.exportActionFailed.trim().length, `${lang} chat.exportActionFailed`).toBeGreaterThan(0);
 
-      (window as unknown as { t: (key: string) => string }).t = (key: string) => {
-        const resolved = key.split('.').reduce<unknown>(
-          (acc, part) => (acc && typeof acc === 'object' ? (acc as Record<string, unknown>)[part] : undefined),
-          payload,
-        );
-        return typeof resolved === 'string' ? resolved : key;
-      };
-
+      setTestLocale(payload);
       expect(i18n('chat.composerOverflowMenu', '更多工具')).toBe(chat.composerOverflowMenu);
       expect(i18n('chat.exportActionFailed', 'Export failed. Please try again.')).toBe(chat.exportActionFailed);
+    }
+  });
+
+  it.each(Object.entries(LOCALES))('%s distinguishes drafts and finished work and renders progress', (lang, payload) => {
+    setTestLocale(payload);
+    const labels = payload.lifeSurface;
+    for (const [key, label] of Object.entries(labels)) {
+      expect(label.trim(), `${lang} lifeSurface.${key}`).not.toBe('');
+    }
+    const preparing = i18n('lifeSurface.preparing', '').trim();
+    expect(preparing).not.toBe('');
+    expect(new Set([preparing, labels.working, labels.paused, labels.ready]).size).toBe(4);
+    expect(labels.originalName).not.toBe(labels.sharedName);
+    expect(labels.postpone).not.toBe(labels.tomorrow);
+
+    for (const [key, field, value] of [
+      ['stage', 'stage', '2'], ['remaining', 'minutes', '15'], ['adviceTiming', 'seconds', '120'],
+    ] as const) {
+      expect(labels[key]).toContain(`{{${field}}}`);
+      const text = i18n(`lifeSurface.${key}`, '', { [field]: value });
+      expect(text).toContain(value);
+      expect(text).not.toMatch(/[{}]/);
     }
   });
 });

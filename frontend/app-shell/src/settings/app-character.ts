@@ -98,6 +98,13 @@ export function init(): void {
         }
     }
 
+    // Detaching and restoring an existing socket trigger neither onclose nor
+    // onopen. Drop its studio immediately and ask again only on a live rollback.
+    function bindSwitchSocket(socket: Character.Socket | null) {
+        S.socket = socket;
+        window.appWebSocket?.syncLifeSurface?.();
+    }
+
     /** Show the Live2D container with proper animation */
     function showLive2d() {
         if (typeof window.showLive2d === 'function') {
@@ -1464,7 +1471,7 @@ export function init(): void {
                             if (S.socket === null) {
                                 _switchOldSocket._nekoDroppedTurnTerminal = false;
                                 _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
-                                S.socket = _switchOldSocket;
+                                bindSwitchSocket(_switchOldSocket);
                                 console.log('[猫娘切换] watchdog 触发，恢复 S.socket 引用到旧连接');
                             } else if (S.socket !== _switchOldSocket) {
                                 _switchOldSocket.close();
@@ -1876,7 +1883,7 @@ export function init(): void {
             // 先退役旧 socket，让它后续的 onmessage / onclose 在清空会话期间直接走 stale guard。
             // 保留 _nekoDroppedTurnTerminal / _nekoDroppedClosedGameSessionIds，避免丢失配置等待期间已收到的终态事件。
             if (_switchOldSocket && S.socket === _switchOldSocket) {
-                S.socket = null;
+                bindSwitchSocket(null);
             }
 
             // 先保存旧角色聊天 UI 与全局 turn 状态快照，以便未 commit 前失败回滚时恢复
@@ -3181,7 +3188,7 @@ export function init(): void {
                             && _switchOldSocket.readyState !== WebSocket.CLOSING) {
                             _switchOldSocket._nekoDroppedTurnTerminal = false;
                             _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
-                            S.socket = _switchOldSocket;
+                            bindSwitchSocket(_switchOldSocket);
                             console.log('[猫娘切换] 切换失败，恢复 S.socket 引用到旧连接，避免角色掉线');
                         }
                     }

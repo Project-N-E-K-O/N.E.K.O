@@ -95,6 +95,19 @@ class WorkInfo:
         return ".svg" if self.kind == "cover" else ".md"
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class Agenda:
+    """The two open drafts and one promise, which can outlive its draft."""
+
+    cover: WorkInfo | None
+    journal: WorkInfo | None
+    revision: int = 0
+    naming_day: date | None = None
+    naming_cover: WorkInfo | None = None
+    latest_named: WorkInfo | None = None
+    latest_alias: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class PreferenceTarget:
     """The exact field and affected unfinished works shown for confirmation."""
@@ -186,11 +199,13 @@ class PaletteEcho:
             "SELECT * FROM works WHERE id=? AND kind='cover' AND seconds=? AND length(content)<=32768",
             (sample.source, _FINISH),
         ).fetchone()
-        if (previous and previous["edition"] + 1 == row["edition"] and previous["title"] != row["title"]
+        if (previous and previous["edition"] + 1 == row["edition"]
                 and _display_digest(db, previous) == sample.digest
                 and _match("cover", previous["title"], previous["content"], 4, previous["edition"]) == palette
                 and _match("cover", row["title"], row["content"], 4, row["edition"]) == palette):
-            return cls(previous["title"], row["id"], sample.ticket)
+            title = _display_title(db, previous)
+            if title != _display_title(db, row):
+                return cls(title, row["id"], sample.ticket)
         return None
 
 
@@ -525,6 +540,7 @@ def _drop_budget(db, work_id: str) -> None:
 class Work(WorkInfo):
     content: str
     selection: int
+    agenda: Agenda | None = field(default=None, compare=False, repr=False, kw_only=True)
     goal: StageGoal | None = field(default=None, compare=False, repr=False, kw_only=True)
     budget: StageBudget | None = field(default=None, compare=False, repr=False, kw_only=True)
     other_stage: tuple[str, StageGoal | StageBudget] | None = field(
@@ -564,18 +580,126 @@ def _info(row: sqlite3.Row) -> WorkInfo:
     )
 
 
+# A cancellation retains only the revision. A v1 reader can keep working
+# on either draft without knowing about this optional slot.
+_NAMING_SQL = """CREATE TABLE cover_naming (
+    slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL,
+    work_id TEXT, day TEXT, CHECK((work_id IS NULL) = (day IS NULL))
+)"""
+_ALIASES_SQL = """CREATE TABLE cover_aliases (
+    work_id TEXT PRIMARY KEY, revision INTEGER NOT NULL UNIQUE,
+    choice INTEGER NOT NULL CHECK(choice IN (0,1))
+) WITHOUT ROWID"""
+
+
+def cover_title_pair(title: str) -> tuple[str, str] | None:
+    """The two local titles for this design. No free text is saved."""
+    if type(title) is str:
+        return next((pair for pair, _ in _ALBUMS + hobby_chapters.ALBUMS if title in pair), None)
+    return None
+
+
+def _alias_table(db: sqlite3.Connection) -> bool | None:
+    schema = db.execute("SELECT sql FROM sqlite_master WHERE name='cover_aliases' COLLATE NOCASE").fetchone()
+    if schema is None:
+        return False
+    return True if schema[0] == _ALIASES_SQL else None
+
+
+def alias(db: sqlite3.Connection, work_id: str, title: str) -> str | None:
+    """Resolve a local display name, without changing the stored original."""
+    titles = cover_title_pair(title)
+    if not titles:
+        return None
+    try:
+        if not _alias_table(db):
+            return None
+        row = db.execute("SELECT choice FROM cover_aliases WHERE work_id=?", (work_id,)).fetchone()
+    except sqlite3.Error:
+        # Aliases are optional. Readers can still display the original title.
+        return None
+    if row and type(row[0]) is int and row[0] in (0, 1):
+        return titles[row[0]]
+    return None
+
+
+def _agenda_cover(db, draft: WorkInfo | None, work_id: str) -> WorkInfo | None:
+    if not _revision(work_id):
+        return None
+    if draft and draft.id == work_id:
+        return draft
+    # An appointment can survive completion and a switch to a new draft.
+    row = db.execute(
+        "SELECT id,kind,title,seconds,created FROM works WHERE id=? AND kind='cover' AND seconds=?",
+        (work_id, _FINISH),
+    ).fetchone()
+    return _info(row) if row and known_title("cover", row["title"]) else None
+
+
+def _agenda(db: sqlite3.Connection) -> Agenda | None:
+    """Read references and posted effort together, never the artwork bodies."""
+    try:
+        drafts = {}
+        for row in db.execute(
+            f"SELECT id,kind,title,seconds,created FROM works INDEXED BY draft WHERE seconds < {_FINISH} LIMIT 3"
+        ):
+            item = _info(row)
+            if (item.kind in drafts or not _revision(item.id) or not known_title(item.kind, item.title)
+                    or item.next_stage_seconds is None):
+                return None
+            drafts[item.kind] = item
+        agenda = Agenda(drafts.get("cover"), drafts.get("journal"))
+        schema = db.execute("SELECT sql FROM sqlite_master WHERE name='cover_naming' COLLATE NOCASE").fetchone()
+        if schema is None:
+            return agenda
+        if schema[0] != _NAMING_SQL:
+            return None
+        record = db.execute("SELECT revision,work_id,day FROM cover_naming WHERE slot=1").fetchone()
+        if record is None:
+            return None
+        revision, work_id, day = record
+        if type(revision) is not int or not 0 < revision < 2**63 - 1:
+            return None
+        agenda = replace(agenda, revision=revision)
+        if work_id is not None or day is not None:
+            cover = _agenda_cover(db, agenda.cover, work_id)
+            when = date.fromisoformat(day)
+            if cover is None or when.isoformat() != day:
+                return None
+            agenda = replace(agenda, naming_day=when, naming_cover=cover)
+        if _alias_table(db):
+            row = db.execute("SELECT work_id FROM cover_aliases ORDER BY revision DESC LIMIT 1").fetchone()
+            if row:
+                latest = _agenda_cover(db, agenda.cover, row[0])
+                name = latest and alias(db, latest.id, latest.title)
+                if name:
+                    agenda = replace(agenda, latest_named=latest, latest_alias=name)
+        return agenda
+    except (sqlite3.Error, TypeError, ValueError):
+        # Optional planning data must not prevent an ordinary settlement.
+        return None
+
+
+def _display_title(db, row):
+    """Metadata-only reads must not open a cover just to resolve its name."""
+    if row["kind"] == "cover":
+        return alias(db, row["id"], row["title"]) or row["title"]
+    return row["title"]
+
+
 def _work(db: sqlite3.Connection, row: sqlite3.Row, *, selection: int | None = None) -> Work:
     # A joined historical row has NULL here. Zero is a valid active selection.
     if selection is None:
         selection = row["selection"]
     goal = _goal(db, row, selection) if selection is not None else None
+    title, content = _display_print(db, row)
     return Work(
         row["id"],
         row["kind"],
-        row["title"],
+        title,
         row["seconds"],
         date.fromisoformat(row["created"]),
-        _display_content(db, row),
+        content,
         selection if selection is not None else 0,
         goal=goal, budget=_budget(db, goal, row["seconds"]),
     )
@@ -648,6 +772,21 @@ def _matches_interval(
     )
 
 
+_Music = str | Callable[[], str | None] | None
+
+
+def _motif(music: _Music) -> str | None:
+    # The writer may wait for SQLite. Read a live source only after acquiring
+    # the lock and only when this cover can still take its first ornament.
+    if callable(music):
+        try:
+            music = music()
+        except Exception:
+            # An optional local cache cannot cancel an earned work interval.
+            return None
+    return _MOTIFS.get(music) if type(music) is str else None
+
+
 def _add_motif(db: sqlite3.Connection, work_id: str, motif: str) -> None:
     # Keep the v1 tables and positional INSERTs compatible on rollback.
     db.execute("""CREATE TABLE IF NOT EXISTS cover_motifs (
@@ -676,15 +815,15 @@ class _InsertSource:
             return None
         work_id, digest = self.shown
         cycle = _prior_cycle("cover", self.album, self.edition)
-        _, svg = _cover(
+        original, svg = _cover(
             self.edition, 4, self.template.playful, self.template.key, self.template.motif, cycle=cycle,
         )
-        if _digest(display_cover(db, work_id, self.album, svg, 4, self.edition)) != digest:
+        if _digest(display_cover(db, work_id, original, svg, 4, self.edition)) != digest:
             return None
         exists = db.execute(
             "SELECT 1 FROM works WHERE id=? AND kind='cover' AND seconds=? "
             "AND edition=? AND title=? AND content=?",
-            (work_id, _FINISH, self.edition, self.album, svg),
+            (work_id, _FINISH, self.edition, original, svg),
         ).fetchone()
         return number if exists else None
 
@@ -811,7 +950,7 @@ class HobbyLedger:
             raise ValueError("invalid shelf page")
         with self._db() as db:
             return tuple(
-                _info(row)
+                replace(_info(row), title=_display_title(db, row))
                 for row in db.execute(
                     "SELECT id, kind, title, seconds, created FROM works ORDER BY rowid DESC LIMIT ? OFFSET ?",
                     (limit, offset),
@@ -833,6 +972,8 @@ class HobbyLedger:
         with self._db() as db:
             row = _active(db)
             work = _work(db, row) if row else None
+            if include_draft and work:
+                work = replace(work, agenda=_agenda(db))
             if include_draft and work and work.goal and work.kind in _KINDS:
                 kind = "journal" if work.kind == "cover" else "cover"
                 stage = self._draft_stage(db, kind, work.selection)
@@ -843,6 +984,58 @@ class HobbyLedger:
                 if prior is not None:
                     work = replace(work, prior_stage=prior)
             return work, _skills(db), _preferences(db), _cover_draft(db)
+
+    def read_agenda(self) -> Agenda | None:
+        """Read the same view without opening a draft or creating a book."""
+        with self._db(timeout=0.25) as db:
+            return _agenda(db)
+
+    def change_naming(
+        self, work_id: str, revision: int, day: date | None, *, choice: int | None, restore: bool,
+        today: date, authorized: Callable[[], bool],
+    ) -> bool:
+        """Choosing a name and closing its appointment commit together."""
+        if (not _revision(work_id) or type(revision) is not int or not 0 <= revision < 2**63 - 2
+                or type(today) is not date or type(restore) is not bool
+                or day is not None and (type(day) is not date or day < today)
+                or choice is not None and (type(choice) is not int or choice not in (0, 1))
+                or sum((day is not None, choice is not None, restore)) > 1):
+            return False
+        with self._db(write=True) as db:
+            current = _agenda(db)
+            if current is None or current.revision != revision:
+                return False
+            target = current.naming_cover or current.cover
+            if restore:
+                cover = _agenda_cover(db, current.cover, work_id)
+                if not cover or not alias(db, work_id, cover.title):
+                    return False
+                # Undoing a name must not cancel a later appointment.
+                day = current.naming_day
+            elif target is None or target.id != work_id or current.naming_day == day:
+                return False
+            if choice is not None and (current.naming_day is None or current.naming_day > today
+                                       or _alias_table(db) is None):
+                return False
+            if authorized() is not True:
+                return False
+            if revision == 0:
+                db.execute(_NAMING_SQL)
+            if restore:
+                db.execute("DELETE FROM cover_aliases WHERE work_id=?", (work_id,))
+            elif choice is not None:
+                if not _alias_table(db):
+                    db.execute(_ALIASES_SQL)
+                db.execute(
+                    "INSERT OR REPLACE INTO cover_aliases(work_id,revision,choice) VALUES(?,?,?)",
+                    (work_id, revision + 1, choice),
+                )
+            db.execute(
+                "INSERT OR REPLACE INTO cover_naming(slot,revision,work_id,day) VALUES(1,?,?,?)",
+                (revision + 1, target.id if day else None, day.isoformat() if day else None),
+            )
+        self._stage_changed()
+        return True
 
     def latest_stage_result(self) -> StageResult | None:
         """Read the last budgeted achievement without opening a body or changing selection."""
@@ -983,14 +1176,14 @@ class HobbyLedger:
         return True
 
     def _stage_changed(self) -> None:
-        # The goal owns the allocation. Notify only after either edit commits.
+        # Invalidate the settled view only after the edit commits.
         with _stage_lock:
             changed = _stage_changes.pop(self.path, None)
             if changed is not None:
                 changed.set()
 
     def watch_stage_budget(self) -> Callable[[], bool]:
-        """Observe the next goal or allocation edit, including a withdrawal or clear."""
+        """Observe the next goal, allocation or naming edit, including a withdrawal."""
         with _stage_lock:
             return _stage_changes.setdefault(self.path, Event()).is_set
 
@@ -1146,7 +1339,7 @@ class HobbyLedger:
         *,
         choice: str | None = None,
         disposition: str | None = None,
-        music: str | None = None,
+        music: _Music = None,
         seat: object | None = None,
         shown: tuple[str, str] | None = None,
         authorized: Callable[[], bool] | None = None,
@@ -1158,7 +1351,7 @@ class HobbyLedger:
             type(disposition) is not str or disposition not in _INCLINATIONS
         ):
             raise ValueError("invalid hobby disposition")
-        if music is not None and (type(music) is not str or music not in _MOTIFS):
+        if music is not None and not callable(music) and (type(music) is not str or music not in _MOTIFS):
             raise ValueError("invalid music category")
         with self._db(write=True) as db:
             # A queued work request may expire while waiting for the writer.
@@ -1200,7 +1393,7 @@ class HobbyLedger:
                     "INSERT INTO works VALUES (?, ?, ?, 0, ?, '', '')",
                     (work_id, kind, today, edition),
                 )
-                motif = _MOTIFS.get(music) if kind == "cover" else None
+                motif = _motif(music) if kind == "cover" else None
                 if motif:
                     _add_motif(db, work_id, motif)
                 elif kind == "cover":
@@ -1214,7 +1407,7 @@ class HobbyLedger:
                 album = None
                 if kind == "journal" and edition > len(_STORIES) and choice is None and last and today > last:
                     source = _finished_album(active)
-                    album = active["title"] if source else None
+                    album = _display_title(db, active) if source else None
                     # Reuse only the row already verified for this new insert.
                     # A title can repeat. Neither the title nor the edition proves delivery.
                     if (album and shown and active["edition"] >= FIRST_EXPANDED_EDITION
@@ -1297,7 +1490,7 @@ class HobbyLedger:
         selection: int | None = None,
         previous_seconds: float | None = None,
         seat: object | None = None,
-        music: str | None = None,
+        music: _Music = None,
         credit_day: date | None = None,
         shown: tuple[str, str] | None = None,
     ) -> tuple[Work | None, float]:
@@ -1342,7 +1535,7 @@ class HobbyLedger:
                     and self._blank_cover[:2] == (work_id, selection)
                     and self._blank_cover[2] is seat
                 ):
-                    motif = _MOTIFS.get(music) if type(music) is str else None
+                    motif = _motif(music)
                     if motif:
                         _add_motif(db, work_id, motif)
                 prior = _draft_template(row, previous.stage)
@@ -1456,10 +1649,13 @@ def _cover_reprint(db: sqlite3.Connection, row: sqlite3.Row) -> tuple[str, int] 
     front, number, rest = row["content"].partition(f"{label}{edition:03d}</text>")
     if not number:
         raise ValueError("Missing cover issue number")
-    matches = _earlier_editions(db, row, front + label, "%03d", "</text>" + rest)
+    candidates = _earlier_editions(db, row, front + label, "%03d", "</text>" + rest)
+    # A separately chosen name can distinguish two otherwise identical originals.
+    title = _display_title(db, row)
+    matches = (item for item in candidates if (alias(db, item[0], row["title"]) or row["title"]) == title)
     chapter = _chapter(edition, False, cycle)
     if chapter is None:
-        match = matches.fetchone()  # These first three drawings have fixed faces.
+        match = next(matches, None)  # These first three drawings have fixed faces.
         return (match[0], match[1]) if match else None
     # Only exact v1 matches need an expression check. Rebuild the known
     # numbered string, never load or redraw the rest of the shelf.
@@ -1772,28 +1968,37 @@ def _cover(
     return title, "\n".join(pieces)
 
 
-def display_cover(db, work_id, title, base, stage, edition):
-    """Keep a complete v1 print. Apply only a verified local expression to it."""
+def cover_print(db, work_id, title, base, stage, edition) -> tuple[str, str]:
+    """Project both local choices on the verified v1 print. Never edit the original."""
+    lettering = alias(db, work_id, title) or title
     expression = hobby_titles.expression(db, work_id, base)
-    if expression is None:
-        return base
+    if lettering == title and expression is None:
+        return title, base
     template = _template("cover", title, base, stage, edition)
-    if template is None or template.playful == expression:
-        return base
+    if template is None or (lettering == title and template.playful == expression):
+        return title, base
+    # Each design has two titles. Switching lettering alone keeps the face,
+    # even when the prior edition had no separate expression setting.
+    playful = template.playful if lettering == title else not template.playful
     return _cover(
-        edition, stage, template.playful, template.key, template.motif,
-        cycle=_prior_cycle("cover", title, edition), expression=expression,
-    )[1]
+        edition, stage, playful, template.key, template.motif,
+        cycle=_prior_cycle("cover", title, edition),
+        expression=template.playful if expression is None else expression,
+    )
 
 
-def _display_content(db, row):
+def display_cover(db, work_id, title, base, stage, edition):
+    return cover_print(db, work_id, title, base, stage, edition)[1]
+
+
+def _display_print(db, row):
     if row["kind"] != "cover":
-        return row["content"]
-    return display_cover(db, row["id"], row["title"], row["content"], _info(row).stage, row["edition"])
+        return row["title"], row["content"]
+    return cover_print(db, row["id"], row["title"], row["content"], _stage_at(row["seconds"]), row["edition"])
 
 
 def _display_digest(db, row):
-    return _digest(_display_content(db, row))
+    return _digest(_display_print(db, row)[1])
 
 
 def _draft_template(row: sqlite3.Row, stage: int) -> _Composition | None:

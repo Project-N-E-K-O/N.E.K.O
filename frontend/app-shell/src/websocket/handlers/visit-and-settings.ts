@@ -1,5 +1,5 @@
 import type { WebSocketServices } from '../services';
-import type { WsFrame, WsHandlers } from '../types';
+import type { ChatSocket, WsFrame, WsHandlers } from '../types';
 
 export function createVisitAndSettingsHandlers(services: WebSocketServices) {
     const { window } = services;
@@ -10,11 +10,16 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
     let _lastAppliedUiLanguageFallbackRevision: number | null = null;
 
     // 串门帧（§4.5 全部 visit_* 下行）：交给聊天面；visit_state_change 另交父页取帧桥
-    function handleVisitFrame(response: WsFrame) {
+    function handleVisitFrame(response: WsFrame, socket: ChatSocket) {
         if (response.type === 'visit_state_change') {
             if (!_isVisitChatFollowerWindow() && window.nekoVisitParentBridge
                     && typeof window.nekoVisitParentBridge.onStateChange === 'function') {
                 try { window.nekoVisitParentBridge.onStateChange(response); } catch (_) { /* noop */ }
+            }
+            // Both the initial studio subscription and later updates can be missed.
+            // Input returns at ending, or directly at ended on an early exit.
+            if (response.action === 'ending' || response.action === 'ended') {
+                services.life.handback(socket, response.visit_id);
             }
         }
         if (window.nekoVisitChat && typeof window.nekoVisitChat.handleFrame === 'function') {
@@ -33,11 +38,20 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
         },
 
         // Input control plus the active connection's optional role-action scope.
-        terminal_control(response) {
+        terminal_control(response, socket) {
+            const readonly = window.nekoTerminalControl?.isReadonly();
             if (window.nekoTerminalControl) window.nekoTerminalControl.receive(response);
+            // A reconnect may promote a locked terminal without resending the
+            // regular chat handshake. Restore only its local studio subscription.
+            if (readonly && !window.nekoTerminalControl?.isReadonly()) services.life.sync(socket);
             if (window.nekoTerminalControl?.isReadonly() || response.event === 'handover_pending') {
                 window.nekoBrowserPairing?.reset();
+                if (window.nekoTerminalControl?.isReadonly()) services.life.reset();
             }
+        },
+
+        life_surface(response, socket) {
+            services.life.receive(response, socket);
         },
 
         // Read-only terminals skip their own emotion analysis and get the

@@ -3368,6 +3368,7 @@ Live2DManager.prototype.enableMouseTracking = function (model, options = {}) {
             applyFade();
 
             const canvasEl = document.getElementById('live2d-canvas');
+            const workPose = window.AvatarRuntimeHost?.getWorkPose?.(this);
             const isYuiGuideFaceForwardLocked = window.nekoYuiGuideFaceForwardLock === true
                 && window.nekoYuiGuideIntroVoiceLookAtActive !== true;
             const centerYuiGuideLookAt = () => {
@@ -3408,7 +3409,7 @@ Live2DManager.prototype.enableMouseTracking = function (model, options = {}) {
                 if (this.isFocusing) {
                     if (isYuiGuideFaceForwardLocked) {
                         centerYuiGuideLookAt();
-                    } else if (isMouseTrackingEnabled) {
+                    } else if (isMouseTrackingEnabled && !workPose) {
                         model.focus(pointer.x, pointer.y);
                     } else {
                         if (model.internalModel && model.internalModel.focusController) {
@@ -3428,7 +3429,7 @@ Live2DManager.prototype.enableMouseTracking = function (model, options = {}) {
                 const isMouseTrackingEnabled = this.isMouseTrackingEnabled ? this.isMouseTrackingEnabled() : (window.mouseTrackingEnabled !== false);
                 if (isYuiGuideFaceForwardLocked) {
                     centerYuiGuideLookAt();
-                } else if (isMouseTrackingEnabled) {
+                } else if (isMouseTrackingEnabled && !workPose) {
                     model.focus(pointer.x, pointer.y);
                 } else {
                     if (model.internalModel && model.internalModel.focusController) {

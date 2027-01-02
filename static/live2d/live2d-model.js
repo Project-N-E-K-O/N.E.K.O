@@ -261,7 +261,7 @@ function configureLive2DClipping(renderer) {
     patchLive2DClippingManagerRebuild(renderer);
 }
 
-Live2DManager.prototype.hasActiveActionMotion = function(model = this.currentModel) {
+Live2DManager.prototype.hasActiveActionMotion = function(model = this.currentModel, options) {
     if (
         model === this.currentModel
         && (this._actionMotionRequestPendingModel === model || this._simpleMotionActive === true)
@@ -271,8 +271,14 @@ Live2DManager.prototype.hasActiveActionMotion = function(model = this.currentMod
 
     const state = model?.internalModel?.motionManager?.state;
     if (!state) return false;
-    return Number(state.currentPriority || 0) > LIVE2D_MOTION_PRIORITY.IDLE
-        || Number(state.reservePriority || 0) > LIVE2D_MOTION_PRIORITY.IDLE;
+    // A bare SDK reservation can outlive the request without a rendered
+    // action. It still blocks a new motion, but needn't block the desk gaze.
+    if (!options?.forWorkPose && Number(state.reservePriority || 0) > LIVE2D_MOTION_PRIORITY.IDLE) return true;
+    // Initial Idle travels through setEmotion at NORMAL priority. Only its
+    // own receipt can yield the gaze. Manual playback can use the same clip.
+    const active = this._activeActionMotionOperation;
+    if (options?.forWorkPose && active?.startupIdle && active.model === model) return false;
+    return Number(state.currentPriority || 0) > LIVE2D_MOTION_PRIORITY.IDLE;
 };
 
 // Observe actual SDK reservations, including direct editor/preview calls.
@@ -356,6 +362,7 @@ Live2DManager.prototype.playActionMotion = async function(groupName, index, opti
     if (!this._allowsAvatarOperation(options, 'motion')) return false;
     if (this.hasActiveTransientExpression?.(model)) return false;
     const operation = live2dCreateAvatarOperation(this, options);
+    operation.startupIdle = options.startupIdle === true;
     const owners = live2dGetMotionOwners(motionManager);
     if (owners.quarantine.size) {
         try { await operation.wait(Promise.all(Array.from(owners.quarantine, item => item.nativeDone))); }
@@ -3124,7 +3131,7 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
     if (!suppressInitialIdle && (hasIdleInEmotionMapping || hasIdleInFileReferences)) {
         try {
             console.log('[Live2D Model] 模型淡入完成，开始播放Idle情绪');
-            this.setEmotion('Idle').catch(error => {
+            this.setEmotion('Idle', { startupIdle: true }).catch(error => {
                 console.warn('[Live2D Model] 播放Idle情绪失败:', error);
             });
         } catch (error) {
@@ -3210,6 +3217,24 @@ Live2DManager.prototype._scheduleReinstallOverride = function() {
         }
     }, REINSTALL_OVERRIDE_DELAY_MS);
 };
+
+function live2dWorkChannels(core) {
+    const channels = [];
+    const count = core.getParameterCount?.() || 0;
+    for (const [id, axis, gain] of [
+        ['ParamEyeBallX', 'x', 1], ['ParamEyeBallY', 'y', 1],
+        ['ParamAngleX', 'x', 0.6], ['ParamAngleY', 'y', 0.6],
+        ['ParamAngleZ'], ['ParamBodyAngleX'], ['ParamBodyAngleY'], ['ParamBodyAngleZ']
+    ]) {
+        const index = core.getParameterIndex(id);
+        // Cubism may allocate a virtual index for a channel absent on this rig.
+        if (index < 0 || index >= count) continue;
+        const center = core.getParameterDefaultValue?.(index);
+        const span = axis ? (center - core.getParameterMinimumValue?.(index)) * gain : 0;
+        if (Number.isFinite(center) && Number.isFinite(span)) channels.push({ index, center, axis, span });
+    }
+    return channels;
+}
 
 // 安装口型同步覆盖（拦截 motionManager.update 和 coreModel.update 以实现口型、眨眼、视线微动）
 Live2DManager.prototype.installMouthOverride = function() {
@@ -3342,6 +3367,7 @@ Live2DManager.prototype.installMouthOverride = function() {
     // 每帧（30-60fps）重复分配 5-6 个 entries 数组带来的 GC 压力。
     const mouthParamEntries = Object.entries(mouthParamIndices);
     const lookAtParamEntries = Object.entries(lookAtParamIndices);
+    let workChannels;
     // 呼吸参数索引同理：参数索引对模型实例固定，安装期解析一次，
     // 免去每帧对 Cubism core 的 getParameterIndex 字符串查询。
     const breathParamEntries = [];
@@ -3741,6 +3767,17 @@ Live2DManager.prototype.installMouthOverride = function() {
                             } catch (_) {}
                         }
                     }
+                }
+            }
+
+            // Cubism has already saved the base pose. Affect this draw only,
+            // after both SDK pointer focus and NekoFace, before explicit poses.
+            const desk = window.AvatarRuntimeHost?.getWorkPose?.(this);
+            if (desk) {
+                if (!workChannels) workChannels = live2dWorkChannels(currentCoreModel);
+                for (const { index, center, axis, span } of workChannels) {
+                    const offset = axis ? desk[axis] * span : 0;
+                    currentCoreModel.setParameterValueByIndex(index, center + offset, axis ? 1 : 0.75);
                 }
             }
 

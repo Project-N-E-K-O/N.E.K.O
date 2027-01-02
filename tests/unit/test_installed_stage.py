@@ -450,7 +450,9 @@ async def test_no_panel_cannot_authorize_an_edit(project):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", [ADOPT, BUDGET])
-@pytest.mark.parametrize("boundary", ["unchanged", "window", "renewed", "committed"])
+@pytest.mark.parametrize("boundary", [
+    "unchanged", "window", "renewed", "committed", "disabled", "reopened", "committed_then_disabled",
+])
 async def test_confirmed_stage_handoff_at_the_writer(project, monkeypatch, action, boundary):
     owner, life, _ = project
     _say(owner, "/neko work")
@@ -461,19 +463,23 @@ async def test_confirmed_stage_handoff_at_the_writer(project, monkeypatch, actio
     ledger = HobbyLedger(*life.identity, create=False)
     before = ledger.saved_stage_goal(), ledger.saved_stage_budget()
     read = _say(owner, action)
-    pause = _before_studio_refresh(monkeypatch) if boundary == "committed" else _waiting_writer(ledger, monkeypatch)
+    committed = boundary in ("committed", "committed_then_disabled")
+    pause = _before_studio_refresh(monkeypatch) if committed else _waiting_writer(ledger, monkeypatch)
     with pause as waiting:
         click = asyncio.create_task(answer_stage_offer(owner))
         await asyncio.wait_for(waiting.wait(), 3)
         assert not click.done()
-        if boundary == "committed":
+        if committed:
             assert (ledger.saved_stage_goal(), ledger.saved_stage_budget()) != before
-            _handoff_controller(owner, "window")
+        if boundary in ("disabled", "reopened", "committed_then_disabled"):
+            life.creation_changed(False)
+            if boundary == "reopened":
+                life.creation_changed(True)
         elif boundary != "unchanged":
-            _handoff_controller(owner, boundary)
+            _handoff_controller(owner, "window" if committed else boundary)
     result = await click
     await _settle(owner)
-    applied = boundary in ("unchanged", "committed")
+    applied = boundary == "unchanged" or committed
     if not applied:
         assert (ledger.saved_stage_goal(), ledger.saved_stage_budget()) == before
     elif action == ADOPT:

@@ -1,0 +1,536 @@
+"""Quiet studio updates for the current controller. Never start a chat turn."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import suppress
+from datetime import timedelta
+from uuid import uuid4
+
+from config.ws_events import WsEventType
+from main_logic import hobby_preview
+from main_logic.hobby_ledger import known_title
+
+from . import expression, install_life, issues, life_planning, life_settings
+from .action_confirm import Controller
+from .life_agenda import NamingEdit, cover_title_pair
+from .runtime import get_runtime
+
+_log = logging.getLogger(__name__)
+_READS = ("show_book", "show_work", "show_reserved", "show_named")
+_SEND_TIMEOUT = 10
+_SAVE_WAIT = 0.25
+_EDITS = ("reserve", "reschedule", "postpone", "cancel", "choose", "restore")
+_EXPLICIT = (*_READS, *_EDITS, "enable", "disable", "work", "leisure",
+             "choose_cover", "choose_journal", "compare", "review")
+
+
+def _request_tag(tag):
+    if (isinstance(tag, str) and 1 <= len(tag) <= 64 and tag.isascii()
+            and all(char.isalnum() or char in "_-" for char in tag)):
+        return tag
+    return None
+
+
+def _edit(studio, op, message):
+    """Resolve actions against the committed agenda. Never accept a title, date or ID from the page."""
+    agenda = studio.settled_agenda()
+    if not agenda:
+        return None
+    cover = agenda.naming_cover
+    today = studio.today()
+    tomorrow = today + timedelta(days=1)
+    if op == "reserve" and not cover and agenda.cover:
+        return NamingEdit(agenda.cover.id, agenda.revision, tomorrow)
+    if op == "restore" and agenda.latest_named:
+        return NamingEdit(agenda.latest_named.id, agenda.revision, None, restore=True)
+    if not cover or not agenda.naming_day:
+        return None
+    if op == "reschedule" and tomorrow != agenda.naming_day:
+        return NamingEdit(cover.id, agenda.revision, tomorrow)
+    if op == "postpone" and tomorrow == agenda.naming_day:
+        return NamingEdit(cover.id, agenda.revision, tomorrow + timedelta(days=1))
+    if op == "cancel":
+        return NamingEdit(cover.id, agenda.revision, None)
+    choice = message.get("choice")
+    if (op == "choose" and today >= agenda.naming_day and type(choice) is int
+            and choice in (0, 1) and cover_title_pair(cover.title)):
+        return NamingEdit(cover.id, agenda.revision, None, choice=choice)
+    return None
+
+
+def _naming(agenda, today):
+    day = agenda and agenda.naming_day
+    cover = agenda and agenda.naming_cover
+    latest = agenda and agenda.latest_named
+    return dict(
+        reserved_for=day.isoformat() if day else None,
+        reserved_title=cover.title if cover else None,
+        can_reserve=bool(agenda and agenda.cover and not cover),
+        can_reschedule=bool(cover and day and day != today + timedelta(days=1)),
+        can_postpone=bool(cover and day == today + timedelta(days=1)),
+        choices=cover_title_pair(cover.title) if cover and day and day <= today else None,
+        latest_title=latest.title if latest else None,
+        latest_alias=agenda and agenda.latest_alias,
+    )
+
+
+class _Surface:
+    """One role, one current page. A historical completion on first load is never new."""
+
+    def __init__(self, studio):
+        self.studio = studio
+        self.page = self.draft = self.pending = None
+        self.sent = self.displayed = self.opened = None
+
+    def observe(self):
+        work = self.studio.work
+        if not work or not work.complete:
+            self.draft = work and work.id
+            self.pending = None
+        elif self.draft == work.id:
+            self.draft = None
+            self.pending = work.id
+
+    def revoke(self):
+        page, self.page = self.page, None
+        if page and page.worker:
+            page.worker.cancel()
+
+    def depart(self, websocket):
+        if self.page and self.page.controller.socket is websocket:
+            self.revoke()
+
+    def changed(self, *, review_changed=False):
+        if not self.studio.writing:
+            self.observe()
+        elif not review_changed and not (self.page and self.page.opening_finished()):
+            return
+        if self.page and self.page.current():
+            self.page.changed(review_changed=review_changed)
+
+
+class _Page:
+    def __init__(self, surface, controller, available):
+        self.surface = surface
+        self.studio = surface.studio
+        self.owner = self.studio.owner
+        self.controller = controller
+        self.available = available
+        self.generation = self.owner.reload_generation
+        self.lock = asyncio.Lock()
+        self.revision = self.version = self.last = None
+        self.work_id = self.work_key = self.worker = None
+        self.dirty = False
+        self.withdrawn = False
+        self.restore_pending = False
+        self.opening = None
+        self.stop_from = None
+        self.plan_requested = False
+        self.discovery = self.card = None
+
+    def current(self):
+        return (self.surface.page is self and self.owner.current()
+                and self.owner.reload_generation == self.generation
+                and self.controller.current(self.owner.manager) and self.available())
+
+    def opening_finished(self):
+        return self.opening is not None and self.studio.opening_status(self.opening) != "pending"
+
+    def _stop_context(self):
+        return self.owner.input_revision, self.studio.desk.revision, life_settings.edit_revision(self.owner)
+
+    def changed(self, *, review_changed=False):
+        if review_changed:
+            # An ordinary visit can temporarily hide the agenda. Only the
+            # review service's own notification can withdraw a busy view.
+            self.withdrawn = not life_planning.has_active_review(self.owner)
+        if self.restore_pending:
+            # A slow reread must not hold up withdrawal of expired advice.
+            self._restore_original()
+        self.dirty = True
+        if self.worker is None:
+            self.worker = asyncio.create_task(self._push(), name="neko-studio-view")
+
+    async def _push(self):
+        # Coalesce changes during a slow send. A replacement never waits on this page's lock.
+        try:
+            while self.dirty and self.current():
+                async with self.lock:
+                    if self.dirty:
+                        self.dirty = False
+                        await self.publish()
+        except Exception:
+            _log.warning("Studio snapshot unavailable")
+        finally:
+            self.worker = None
+
+    def _version(self, agenda):
+        studio = self.studio
+        work = studio.work
+        pending = self.opening if studio.opening_status(self.opening) == "pending" else None
+        return (studio.today() if agenda and agenda.naming_day else None, studio.desk.mode, studio.working, pending,
+                (work.id, work.selection, work.stage, work.title) if work else None,
+                agenda and agenda.revision, life_settings.fields(self.owner))
+
+    def _same_view(self, version, agenda):
+        if version != self.version:
+            return False
+        # Once a comparison is visible, its order belongs to the button's
+        # revision. The first comparison and progress alone keep the revision.
+        shown = self.last and self.last["plan"]
+        return not shown or shown["next"] == life_planning.next_step(agenda, self.studio.today())
+
+    def _fresh(self, revision):
+        if not self.current() or not revision or revision != self.revision or self.studio.writing:
+            return False
+        agenda = self.studio.settled_agenda()
+        return self._same_view(self._version(agenda), agenda)
+
+    async def publish(self, op=None, result=None, request_id=None, *, work_request=None, requested_at=None):
+        if not self.current():
+            return
+        studio, surface = self.studio, self.surface
+        if op and result == "ok":
+            opening = studio.active_opening if op == "work" else None
+            stop_context = self._stop_context() if opening else None
+            settled = await self._wait_for_save(op=op)
+            if not self.current():
+                return
+            if op == "work" and studio.desk.mode != "work":
+                result = "stale"
+            elif opening and studio.active_opening == opening:
+                # The mode changed. The writer is still opening a draft; keep stop controls usable.
+                self.opening = opening
+            elif ((not settled and not studio.confirmed_opening(opening))
+                  or studio.opening_status(opening) == "failed"):
+                result = "unavailable"
+            if op == "sync" and not studio.writing:
+                surface.observe()
+        elif studio.writing and not op and not self.opening_finished():
+            # Exhausted retries may leave a save queued past the review's deadline.
+            shown = self.last and self.last.get("plan")
+            if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
+                return
+        self.dirty = self.withdrawn = False
+        # Same-draft credit cannot change the last confirmed work or naming
+        # agreement. Keep them visible, but never authorize an action on them.
+        credit = studio.credit_only
+        agenda = studio.settled_agenda(allow_credit=credit)
+        version = self._version(agenda)
+        unchanged = self._same_view(version, agenda)
+        confirmed = (credit and agenda is not None and unchanged
+                     and self.last is not None and self.last["work"] is not None)
+        if not unchanged:
+            if self.opening is None:
+                self.stop_from = None
+            self.revision, self.version = uuid4().hex, version
+            self.card = None
+        settings = version[-1]
+        enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
+        work = studio.work if enabled else None
+        agenda = agenda if enabled else None
+        can_compare = bool(agenda and agenda.journal and agenda.cover and agenda.naming_cover == agenda.cover)
+        # Restore the local comparison after settlement. A withdrawal never
+        # sends stale advice, schedules a review or repeats a discovery.
+        if not can_compare and not studio.writing:
+            self.plan_requested = False
+        plan = None
+        if self.plan_requested and can_compare:
+            if confirmed:
+                shown = self.last["plan"]
+                if shown and shown["status"] in ("pending", "ready") and life_planning.has_active_review(self.owner):
+                    plan = shown
+            else:
+                request = op == "review" and result == "ok" and requested_at is not None
+                plan = life_planning.plan(self.owner, request=request, requested_at=requested_at)
+        if op in ("compare", "review") and result == "ok" and not plan:
+            result = "unavailable"
+        view = None
+        if self.work_id != (work and work.id):
+            self.work_id = work and work.id
+            self.work_key = uuid4().hex if work else None
+            self.discovery = None
+        if work and known_title(work.kind, work.title):
+            view = dict(key=self.work_key, kind=work.kind, stage=work.stage, complete=work.complete, title=work.title)
+        discover = False
+        if surface.pending and studio.desk.mode == "leisure" and not studio.writing:
+            # Spend the single opportunity even when muted. A send is not a display receipt.
+            discover = bool(view and work.complete and surface.pending == work.id and not studio.working
+                            and studio.desk.read()["initiative"] != "quiet")
+            surface.pending = None
+        frame = WsEventType.LIFE_SURFACE.frame(
+            lanlan_name=self.owner.manager.lanlan_name, revision=self.revision,
+            mode=studio.desk.mode, working=bool(studio.working and work and not work.complete),
+            work=view, discover=False, can_compare=can_compare, plan=plan,
+            **settings, **_naming(agenda, studio.today()),
+        )
+        status = studio.opening_status(self.opening)
+        if status:
+            frame["opening"] = status
+        if op == "work" and status == "pending" and result == "ok":
+            self.stop_from = (self.revision, self.opening, stop_context)
+        if status != "pending":
+            self.opening = None
+        if not op and not discover and frame == self.last:
+            return
+        payload = {**frame, "discover": discover}
+        if op:
+            payload.update(op=op, result=result)
+        if op == "work" and work_request is not None:
+            payload["work_request"] = work_request
+        if request_id:
+            payload["request_id"] = request_id
+        async with asyncio.timeout(_SEND_TIMEOUT):
+            await self.controller.socket.send_json(payload)
+        self.last = frame
+        if discover and self.current():
+            self.discovery = self.revision
+            surface.sent = work.id
+
+    async def _show(self, op):
+        """Read verified originals off-loop and recheck the same page before rendering."""
+        studio = self.studio
+        # A cover may precede chat. Scope it before reading, since a whole
+        # session can start and end before the page acknowledges the original.
+        turn = expression.Turn(
+            self.owner, "", "text", self.owner.input_revision,
+            _allow_first_session=bool(op == "show_work" and studio.work and studio.work.complete
+                                      and studio.work.kind == "cover"),
+        )
+        revision = self.revision
+        if op in ("show_reserved", "show_named"):
+            agenda = studio.settled_agenda()
+            target = agenda and (agenda.naming_cover if op == "show_reserved" else agenda.latest_named)
+            if not target:
+                return None
+            cover = await asyncio.to_thread(hobby_preview.read_reserved_cover, studio.identity, target.id)
+            parts, sample = install_life.blocks(cover.kind, cover.title, cover.content), None
+        else:
+            if op == "show_work" and not studio.work:
+                return None
+            parts, sample = await asyncio.to_thread(studio.card, op)
+        if not parts or not turn.current() or not self._fresh(revision):
+            return None
+        request = "hobby:life:" + uuid4().hex
+        async with asyncio.timeout(_SEND_TIMEOUT):
+            sent = await self.owner.manager.render_chat_blocks(
+                parts, request_id=request, source="system", source_name="N.E.K.O.",
+            )
+        if not sent or not turn.current() or not self.current():
+            return None
+        # Delivery replaces the old subject even when the desk changed in
+        # flight. Only a still-current draft can acquire a new receipt.
+        self.card = None
+        studio.end_reference()
+        if not self._fresh(revision):
+            return None
+        self.card = request, turn, sample, op
+        return request
+
+    def _receipt(self, op, message):
+        revision = message.get("revision")
+        if op == "displayed" and self.discovery and revision in (self.discovery, self.revision):
+            self.discovery = None
+            self.surface.displayed = self.surface.sent
+        elif op == "opened" and self.card and self.card[0] == message.get("request_id") and self._fresh(revision):
+            request, turn, sample, source = self.card
+            self.card = None
+            if turn.current():
+                self.surface.opened = request
+                self.studio.opened(turn, sample, controller=self.controller)
+                if source == "show_work":
+                    self.surface.pending = None
+
+    def _restore_original(self) -> bool:
+        """Request one reread for this page once a withdrawn visit has drained."""
+        studio = self.studio
+        self.restore_pending = False
+        if (not self.current() or studio.disabled or studio.work is not None
+                or life_settings.fields(self.owner)["creation_enabled"] is not True):
+            return False
+        if studio.writing:
+            self.restore_pending = studio.has_queued_visit
+            return False
+        return studio.request_refresh()
+
+    async def _wait_for_save(self, *, op=None, before_stop=False):
+        """Bound the page's wait, including any reread. The writer is shielded."""
+        studio = self.studio
+        restore = op in ("sync", "leisure")
+        stopping = op in ("leisure", "disable")
+        failure = studio.last_credit_failure
+        withdrawn = stopping and self.opening is not None and studio.only_stop_cleanup(opening=self.opening)
+        try:
+            async with asyncio.timeout(_SAVE_WAIT):
+                if studio.writing:
+                    if op is None or op == "sync":
+                        # A precondition or sync must not reset scheduled retries.
+                        studio.resume_stalled_save()
+                        await studio.wait_active_save()
+                    else:
+                        # The action already ran, including any visit withdrawal.
+                        await studio.settle()
+                if restore:
+                    restore = False  # A slow reread is already shielded. Never queue it twice.
+                    if self._restore_original():
+                        await studio.wait_active_save()
+            settled = not studio.writing
+        except TimeoutError:
+            if restore:
+                self._restore_original()
+            settled = False
+        if (stopping or before_stop) and studio.last_credit_failure != failure:
+            return False
+        # Check both ends of the wait: the cancelled visit can drain into
+        # a slow read, or a new write can arrive before this reply.
+        return settled or (withdrawn and studio.only_stop_cleanup())
+
+    async def _check_action(self, op, revision, prior):
+        """Recheck the user's choice after saving time on the displayed draft."""
+        studio = self.studio
+        if not revision or revision != self.revision:
+            return "stale"
+        # Chat can advance while the same visit is pending. Conversely a new
+        # visit can replace it before the writer publishes a new page revision.
+        if (op in ("leisure", "disable") and self.opening is not None
+                and studio.opening_status(self.opening) != "pending"):
+            return "stale"
+        if studio.writing:
+            # Let the desk renew or cancel its own visit synchronously.
+            # A settings write can yield, so withdraw before waiting on it.
+            if studio.has_queued_visit:
+                if op not in ("work", "leisure", "disable"):
+                    return "unavailable"
+                if op == "disable":
+                    studio.withdraw_opening()
+                    if studio.pending_seconds() and not await self._wait_for_save(before_stop=True):
+                        return "unavailable"
+                return None if self.current() else "stale"
+            # A typed choice can be stuck behind earned time. Give the
+            # stalled writer one attempt, then recheck the displayed draft.
+            if not await self._wait_for_save(before_stop=op in ("leisure", "disable")):
+                return "unavailable"
+        if not self._fresh(revision):
+            return "stale"
+        if (op == "review" and prior and prior["status"] in ("pending", "ready")
+                and not life_planning.has_active_review(self.owner)):
+            return "stale"
+        return None
+
+    async def act(self, op, message, *, work_request=None, requested_at=None, prior=None):
+        studio = self.studio
+        revision = message.get("revision")
+        if op in ("opened", "displayed"):
+            self._receipt(op, message)
+            return
+        # A stop sent from the preparing view can cross its own completion
+        # in transit. Only the very next request can use this page-local link.
+        stop, self.stop_from = self.stop_from, None
+        crossed = False
+        if stop and op in ("leisure", "disable") and stop[0] == revision:
+            _, opening, context = stop
+            if (studio.can_stop_opening(opening) and context == self._stop_context()
+                    and (self.opening == opening or self._fresh(self.revision))):
+                revision = self.revision
+                crossed = True
+        if op in _EXPLICIT:
+            failure = None if crossed else await self._check_action(op, revision, prior)
+            if failure:
+                await self.publish(op, failure, work_request=work_request)
+                return
+            if op not in _READS:
+                self.card = None
+                studio.end_reference()
+        request_id = None
+        if op == "sync":
+            await life_settings.load(self.owner)
+            ok = True
+        elif op in ("enable", "disable"):
+            def current():
+                # The click already crossed the completion above. A chat turn or
+                # credit save during the settings write does not replace its visit.
+                # The writer checks again after applying its own disable.
+                return (self.current() and self.revision == revision and (
+                    not crossed or studio.disabled or studio.same_completed_opening(opening)
+                ))
+
+            ok = await life_settings.change(self.owner, op == "enable", current=current)
+        elif op in ("work", "leisure"):
+            ok = studio.desk.select(op)
+        elif life_settings.fields(self.owner)["creation_enabled"] is not True or studio.disabled:
+            ok = False
+        elif op in _EDITS:
+            edit = _edit(studio, op, message)
+            ok = edit is not None and await studio.update_agenda(edit, authorized=self.current)
+        elif op in ("choose_cover", "choose_journal"):
+            ok = await studio.choose(op.removeprefix("choose_"), authorized=self.current)
+        elif op in _READS:
+            request_id = await self._show(op)
+            ok = request_id is not None
+        elif op in ("compare", "review"):
+            self.plan_requested = True
+            ok = True
+        else:
+            return
+        await self.publish(op, "ok" if ok else "unavailable", request_id,
+                           work_request=work_request, requested_at=requested_at)
+
+
+def visible(studio) -> bool:
+    """A live controlling page has requested a studio projection."""
+    view = studio.owner.component("life_surface")
+    return bool(view and view.studio is studio and view.page and view.page.current())
+
+
+def changed(studio, *, review_changed=False):
+    """Called after a studio transition/commit or completion of a requested judgment."""
+    surface = studio.owner.component("life_surface")
+    if surface is not None and surface.studio is studio:
+        surface.changed(review_changed=review_changed)
+
+
+async def handle(manager, websocket, message, *, available=lambda: True):
+    """A single controller subscription, with per-page serialization outside the voice receive loop."""
+    controller = Controller(manager)
+    if controller.socket is not websocket or not controller.current(manager) or not available():
+        return
+    op = message.get("op")
+    if not isinstance(op, str):
+        return
+    owner = get_runtime(manager)
+    studio = owner and owner.component("life")
+    if not studio:
+        return
+    surface = owner.component("life_surface")
+    if surface is None:
+        if op != "sync":
+            return
+        surface = owner.attach("life_surface", _Surface(studio))
+    page = surface.page
+    if not page or not page.current():
+        if op != "sync":
+            return
+        surface.revoke()
+        surface.page = page = _Page(surface, controller, available)
+    # Capture what the button offered before waiting on the page or the
+    # writer. A duplicate can read a pending/ready review, never repurchase it.
+    work_request = _request_tag(message.get("work_request")) if op == "work" else None
+    requested_at = prior = None
+    if op == "review":
+        prior = page.last and page.last["plan"]
+        if not prior or prior["status"] == "available":
+            requested_at = issues.monotonic()
+    async with page.lock:
+        if not page.current():
+            return
+        try:
+            await page.act(op, message, work_request=work_request, requested_at=requested_at, prior=prior)
+        except TimeoutError:
+            pass  # Wait for the next explicit sync. Never resend a card or a discovery.
+        except Exception:
+            _log.warning("Local studio action unavailable")
+            # The socket may already be gone. Attempt one failure notice, never replay the action.
+            with suppress(Exception):
+                await page.publish(op, "unavailable", work_request=work_request)

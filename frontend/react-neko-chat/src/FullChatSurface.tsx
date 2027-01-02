@@ -2,6 +2,7 @@ import { openBrowserPairing } from './browser/BrowserPairing';
 import { usePractice, practicePanel } from './practice';
 import ExportHistoryPanel from './messages/ExportHistoryPanel';
 import { ClearChatScreenButton } from './messages/ChatScreenVisibility';
+import { LifeSurface } from './life/LifeSurface';
 /**
  * Full-window chat surface. Its history, composer and responsive layout remain
  * independent from Compact Chat, while avatar-tool selection delegates to the
@@ -943,6 +944,7 @@ export default function FullChatSurface(ordinary: FullChatSurfaceProps) {
 
         <section className="chat-body">
           <div className="chat-clear-screen-tools full-chat-clear-screen-tools">
+            {!practice && !catLocalTextOnly && theaterPresentation?.active !== true ? <LifeSurface messages={messages} /> : null}
             {!practice && theaterPresentation?.active !== true ? <ClearChatScreenButton /> : null}
           </div>
           {practice?.s.controls ? (

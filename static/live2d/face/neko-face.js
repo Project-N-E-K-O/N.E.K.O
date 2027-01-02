@@ -1080,7 +1080,8 @@
       if (this.state === 'thinking' && this.P.s_ellipsis && t - (this.stateAt != null ? this.stateAt : t) > Sy.think.ellipsisAfter) tgt.ellipsis = 1;
       // 空闲时偶尔做作者的待机小表情（捂嘴偷笑、半睁眼、无语……），有人说话就停
       const au = this.prof && this.prof.author, AU = Sy.author;
-      if (au && this.state === 'idle' && !this.idleProp) {
+      const allowIdle = this.state === 'idle' && !this.opts.workPose?.();
+      if (au && allowIdle && !this.idleProp) {
         if (this._idleMomentAt == null) this._idleMomentAt = t + rnd(...AU.idleEvery);
         if (t > this._idleMomentAt) {
           this._idleMomentAt = t + rnd(...AU.idleEvery);
@@ -1095,7 +1096,7 @@
             this._log('authorIdle', { combo: combo.join('+') });
           }
         }
-      } else if (this.state !== 'idle') this._idleMomentAt = null;
+      } else if (!allowIdle) this._idleMomentAt = null;
       // 冒一下的部分
       this.symPop = this.symPop.filter(p => {
         const age = t - p.t0, v = pulse(age, p.a, p.h, p.r) * p.amp;
@@ -1106,12 +1107,12 @@
       // 生气时说到重音：怒筋鼓一下
       if (this._veinThrob && this.state === 'speaking' && this._stressAt && t - this._stressAt < .25) tgt.anger = Math.min(1, tgt.anger + .3);
       // 很久没人理：拿游戏机 / 鱼干；有人说话、打字、开口就收
-      if (this.state === 'idle' && !this.idleProp && t - this.lastUser > (this._idleWait || (this._idleWait = rnd(...Sy.idle.after))) && this._valence() > -.3) {
+      if (allowIdle && !this.idleProp && t - this.lastUser > (this._idleWait || (this._idleWait = rnd(...Sy.idle.after))) && this._valence() > -.3) {
         const have = ['game', 'snack'].filter(k => this.P['s_' + k]);
         if (have.length) { this.idleProp = { name: pick(have), until: t + rnd(...Sy.idle.hold) }; this._log('idleProp', { name: this.idleProp.name }); } else this.lastUser = t;
       }
       if (this.idleProp) {
-        if (this.state !== 'idle' || t > this.idleProp.until) { this.idleProp = null; this.lastUser = t; this._idleWait = rnd(...Sy.idle.after); }
+        if (!allowIdle || t > this.idleProp.until) { this.idleProp = null; this.lastUser = t; this._idleWait = rnd(...Sy.idle.after); }
         else tgt[this.idleProp.name] = 1;
       }
       if (!CFG.accent.enabled) Object.keys(tgt).forEach(k => { tgt[k] = 0; });

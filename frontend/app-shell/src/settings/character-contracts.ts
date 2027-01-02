@@ -364,6 +364,7 @@ export interface CharacterWindow extends Pick<Window,
     syncFloatingScreenButtonState?(isActive: boolean): void;
     clearAudioQueue?(): MaybePromise<void>;
     connectWebSocket?(): void;
+    appWebSocket?: { syncLifeSurface?(): void };
     stopRecording?(): void;
     showLive2d?(): void;
     showStatusToast?(message: string, duration?: number): void;

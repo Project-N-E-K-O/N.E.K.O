@@ -1,0 +1,97 @@
+import type { LifeSnapshot } from '@neko/shared-contracts';
+import type { ChatSocket, WebSocketEnvironment, WsFrame } from './types';
+
+// The renderer can mount after the handshake. Keep only this socket's last
+// snapshot, never a transcript entry or a persisted copy of a role's ledger.
+export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, character: () => string | null) {
+    let owner: ChatSocket | null = null;
+    let current: LifeSnapshot | null = null;
+    let undisplayed: string | null = null;
+    const pendingHandback = new WeakMap<ChatSocket, string>();
+    const lastHandback = new WeakMap<ChatSocket, string>();
+
+    function publish(snapshot: LifeSnapshot | null) {
+        current = snapshot;
+        window.__nekoLifeSurface = snapshot;
+        window.dispatchEvent(new CustomEvent('neko:life-surface', { detail: snapshot }));
+    }
+
+    function reset() {
+        owner = null;
+        undisplayed = null;
+        if (current) publish(null);
+    }
+
+    function active(socket: ChatSocket | null): socket is ChatSocket {
+        return !!socket && socket === S.socket && socket.readyState === WebSocket.OPEN
+            && document.documentElement?.getAttribute?.('data-neko-role-runtime') === '1'
+            && !window.nekoWindowRole?.leaving && !window.nekoTerminalControl?.isReadonly();
+    }
+
+    function requestSnapshot(socket: ChatSocket | null) {
+        if (!active(socket)) return;
+        try {
+            socket.send(JSON.stringify({ action: 'life_surface', op: 'sync' }));
+            // Promotion and socket rollback can satisfy a queued handback too.
+            const id = pendingHandback.get(socket);
+            if (id) {
+                lastHandback.set(socket, id);
+                pendingHandback.delete(socket);
+            }
+        } catch { /* A closing socket must not delay the chat handshake. */ }
+    }
+
+    function sync(socket: ChatSocket | null) {
+        if (socket && socket !== S.socket) return;
+        reset();
+        requestSnapshot(socket);
+    }
+
+    function refreshAfterVisit() {
+        const socket = S.socket;
+        if (S.isSwitchingCatgirl || !socket || !pendingHandback.has(socket)) return;
+        // Updates can be missed during a visit. Keep the panel mounted and
+        // let receive() decide whether an unseen discovery still applies.
+        requestSnapshot(socket);
+    }
+
+    function handback(socket: ChatSocket, id: unknown) {
+        if (socket !== S.socket || typeof id !== 'string' || !id || lastHandback.get(socket) === id) return;
+        pendingHandback.set(socket, id);
+        refreshAfterVisit();
+    }
+
+    // A failed preflight keeps the original socket, so it has no new onopen.
+    window.addEventListener('neko-character-switch-settled', refreshAfterVisit);
+
+    function receive(frame: WsFrame<'life_surface'>, socket: ChatSocket) {
+        if (!active(socket) || character() !== frame.lanlan_name) return;
+        if (typeof frame.revision !== 'string' || !frame.revision) {
+            reset();
+            return;
+        }
+        owner = socket;
+        const snapshot = frame as LifeSnapshot;
+        // A date refresh while minimized must not consume the single quiet
+        // discovery. A different work, mode or connection cannot inherit it.
+        const key = snapshot.mode === 'leisure' && snapshot.work?.complete && snapshot.work.key;
+        if (!key || key !== undisplayed) undisplayed = null;
+        if (key && snapshot.discover) undisplayed = key;
+        publish(undisplayed && !snapshot.discover ? { ...snapshot, discover: true } : snapshot);
+    }
+
+    mod.syncLifeSurface = () => sync(S.socket);
+    mod.sendLifeAction = (snapshot, action) => {
+        if (action.op === 'displayed' && !undisplayed) return false;
+        if (snapshot !== current || !snapshot || !active(owner) || S.isSwitchingCatgirl
+            || window.nekoTerminalControl?.isHandoverPending?.()
+            || character() !== snapshot.lanlan_name) return false;
+        try {
+            owner.send(JSON.stringify({ ...action, action: 'life_surface', revision: snapshot.revision }));
+            if (action.op === 'displayed') undisplayed = null;
+            return true;
+        } catch { return false; }
+    };
+
+    return { reset, receive, sync, handback };
+}

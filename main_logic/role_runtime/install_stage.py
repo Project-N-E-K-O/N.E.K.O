@@ -131,11 +131,12 @@ class _Stage:
                         and getattr(latest.budget, "revision", None) == getattr(work.budget, "revision", None)
                         and _allowed(latest, action))
 
-            def authorized():
-                # The ledger calls this after acquiring its write lock.
-                return current() and controller.current(turn.owner.manager)
+            def update(ledger, active, writable):
+                def authorized():
+                    # Recheck the queued edit's original opt-in after acquiring
+                    # the write lock. Re-enabling creation cannot revive it.
+                    return writable() and current() and controller.current(turn.owner.manager)
 
-            def update(ledger, active):
                 if not authorized() or not _allowed(active, action):
                     return False
                 if action in ("adopt", "cancel"):

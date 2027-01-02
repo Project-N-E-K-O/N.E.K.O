@@ -1,0 +1,710 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import type { LifeAction, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
+import App, { COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS } from '../App';
+import { COMPACT_TOOLBAR_STORAGE_KEY } from '../compact/toolbar/compactToolbarItems';
+import type { ChatMessage } from '../message-schema';
+import { LifeSurface } from './LifeSurface';
+
+const base: LifeSnapshot = {
+  type: 'life_surface', lanlan_name: 'A', revision: 'r1', mode: 'work', working: true, discover: false,
+  work: { key: 'a', kind: 'cover', title: 'Moon', complete: false, stage: 1 },
+  creation_enabled: true, creation_locked: false, can_compare: false, plan: null,
+  reserved_for: null, reserved_title: null, can_reserve: true, can_reschedule: false, can_postpone: false,
+  choices: null, latest_alias: null, latest_title: null,
+};
+const send = vi.fn((_view: LifeSnapshot, _action: LifeAction) => true);
+const ops = () => send.mock.calls.map(([, action]) => action.op);
+const button = (op: string) => document.querySelector<HTMLButtonElement>('[data-life-action="' + op + '"]')!;
+const click = (op: string) => fireEvent.click(button(op));
+function push(patch: Partial<LifeSnapshot> | null) {
+  act(() => {
+    Reflect.set(window, '__nekoLifeSurface', patch ? { ...base, ...patch } : null);
+    window.dispatchEvent(new Event('neko:life-surface'));
+  });
+}
+
+const watched = new Map<Element, (visible: boolean) => void>();
+beforeEach(() => {
+  send.mockClear();
+  vi.stubGlobal('appWebSocket', { sendLifeAction: send });
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly report: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+    observe(element: Element) {
+      this.tracked = (visible) => this.report([{ target: element, isIntersecting: visible, intersectionRatio: visible ? 1 : 0 }]);
+      watched.set(element, this.tracked);
+    }
+    disconnect() {
+      // Only release entries observed by this instance in tests with multiple controls.
+      for (const [element, report] of watched) if (report === this.tracked) watched.delete(element);
+    }
+    private tracked?: (visible: boolean) => void;
+    unobserve(element: Element) { watched.delete(element); }
+  });
+});
+afterEach(() => {
+  Reflect.deleteProperty(window, '__nekoLifeSurface');
+  vi.unstubAllGlobals();
+  watched.clear();
+});
+
+it.each(['compact', 'full'] as const)('mounts in %s only for the connected role, never changing the creation setting itself', mode => {
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  expect(button('toggle')).toBeNull();
+  push({ work: null, working: false, creation_enabled: false });
+  click('toggle');
+  expect(button('enable')).toHaveAttribute('aria-checked', 'false');
+  expect(button('choose_cover')).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  click('enable');
+  expect(button('enable')).toHaveAttribute('aria-checked', 'false');
+  push({ op: 'enable', result: 'ok', revision: 'r2' });
+  expect(button('disable')).toHaveAttribute('aria-checked', 'true');
+  click('choose_journal');
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: 'choose_journal' });
+  push({ result: 'stale', op: 'choose_journal' });
+  expect(screen.getByText(/The work changed/)).toHaveAttribute('role', 'status');
+  expect(ops()).toEqual(['enable', 'choose_journal']);
+  push({ lanlan_name: 'B', creation_locked: true, creation_enabled: null, work: null });
+  expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
+  click('toggle');
+  expect(screen.queryByRole('switch')).toBeNull();
+  expect(screen.getByText('Disabled by the system')).toBeVisible();
+  push({ lanlan_name: 'B', creation_locked: false, creation_enabled: null, work: null });
+  expect(screen.queryByRole('switch')).toBeNull();
+  expect(screen.getByText(/Unavailable/)).toBeVisible();
+  expect(screen.queryByText('Moon')).toBeNull();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(button('toggle')).toHaveFocus();
+  push(null);
+  expect(button('toggle')).toBeNull();
+});
+
+it.each(['compact', 'full'] as const)('keeps %s interruptible before and after a slow work receipt', mode => {
+  push({ mode: 'leisure', working: false, work: null });
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('work');
+  expect(button('toggle')).toHaveTextContent('Preparing');
+  expect(screen.getByText('Preparing', { selector: '[role="status"]' })).toBeVisible();
+  expect(button('leisure')).toBeEnabled();
+  expect(button('disable')).toBeEnabled();
+  click('leisure');
+  push({ op: 'sync', result: 'ok', revision: 'other', working: false });
+  expect(ops()).toEqual(['work']);
+  const preparing = { revision: 'r2', working: false, opening: 'pending', op: 'work', result: 'ok' } as const;
+  push(preparing);
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: 'leisure' });
+  push(preparing);
+  push({ revision: 'started' });
+  expect(screen.queryByText(/Creating/)).toBeNull();
+  push({ revision: 'r3', mode: 'leisure', working: false, op: 'leisure', result: 'ok' });
+  expect(button('work')).toBeEnabled();
+  expect(screen.queryByText(/Preparing/)).toBeNull();
+  expect(ops()).toEqual(['work', 'leisure']);
+
+  click('work');
+  push({ ...preparing, revision: 'r4' });
+  expect(screen.getByText('Preparing', { selector: '[role="status"]' })).toBeVisible();
+  expect(button('leisure')).toBeEnabled();
+  expect(button('disable')).toBeEnabled();
+  click('disable');
+  expect(button('disable')).toHaveAttribute('aria-checked', 'true');
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r4' }), { op: 'disable' });
+  push({ revision: 'r5', working: false, op: 'disable', result: 'ok', creation_enabled: false });
+  expect(button('enable')).toBeEnabled();
+  expect(screen.queryByText(/Preparing/)).toBeNull();
+  expect(ops()).toEqual(['work', 'leisure', 'work', 'disable']);
+});
+
+it.each(['leisure', 'disable'] as const)('honors early %s if work was entered but opening needs a retry', op => {
+  push({ mode: 'leisure', working: false });
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('work');
+  click(op);
+  push({ revision: 'r2', working: false, op: 'work', result: 'unavailable' });
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op });
+  push({ revision: 'r3' });
+  expect(screen.queryByText(/Creating|Unavailable/)).toBeNull();
+  push({ revision: 'r4', op, result: 'ok', working: false, mode: op === 'leisure' ? 'leisure' : 'work',
+    creation_enabled: op !== 'disable' });
+  expect(screen.queryByText(/Preparing|Unavailable/)).toBeNull();
+  expect(ops()).toEqual(['work', op]);
+});
+
+function stoppedBy(op: 'leisure' | 'disable'): Partial<LifeSnapshot> {
+  return { working: false, mode: op === 'leisure' ? 'leisure' : 'work', creation_enabled: op !== 'disable' };
+}
+
+describe.each([
+  ['leisure', 'queued'], ['disable', 'queued'], ['leisure', 'direct'], ['disable', 'direct'],
+] as const)('%s during opening (%s)', (op, timing) => {
+  const stopped = { ...stoppedBy(op), revision: 'stopped', work: null };
+  beforeEach(() => {
+    push({ mode: 'leisure', working: false, work: null });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    if (timing === 'queued') click(op);
+    push({ op: 'work', result: 'ok', revision: 'r2', working: false, work: null, opening: 'pending' });
+    if (timing === 'direct') click(op);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op });
+  });
+
+  it('accepts the confirmed stop when only the withdrawn opening is slow to settle', () => {
+    push({ ...stopped, op, result: 'ok' });
+    expect(button(op === 'leisure' ? 'work' : 'enable')).toBeEnabled();
+    expect(screen.queryByText(/Preparing|Unavailable/)).toBeNull();
+    push(stopped);
+    expect(screen.queryByText(/Unavailable/)).toBeNull();
+    expect(ops()).toEqual(['work', op]);
+  });
+
+  it.each([true, false])('reports unsaved work even after the mode changed (start update delivered: %s)', delivered => {
+    // The clock can start before the host receives the stop. Its progress
+    // push may arrive separately or be coalesced into the stop receipt.
+    if (delivered) push({ revision: 'started', working: true });
+    push({ ...stopped, op, result: 'unavailable' });
+    expect(screen.getByText(/Unavailable/)).toBeVisible();
+    expect(button(op === 'leisure' ? 'work' : 'enable')).toBeEnabled();
+    expect(ops()).toEqual(['work', op]);
+  });
+});
+
+it.each(['leisure', 'disable'] as const)('keeps real %s errors, including credit after a confirmed start', op => {
+  const opening = { working: false, work: null, opening: 'pending' } as const;
+  const stopped = { ...stoppedBy(op), op, revision: 'r2' };
+  push(opening);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click(op);
+  push({ ...opening, op, result: 'unavailable' });
+  expect(screen.getByText(/Unavailable/)).toBeVisible();
+  click(op);
+  push({ ...stopped, result: 'stale' });
+  expect(screen.getByText(/The work changed/)).toBeVisible();
+  push({});
+  click(op);
+  push({ ...stopped, result: 'unavailable' });
+  expect(screen.getByText(/Unavailable/)).toBeVisible();
+
+  // Even a queued stop may reach a draft that has already started.
+  push({ mode: 'leisure', working: false });
+  click('work');
+  click(op);
+  push({ op: 'work', result: 'ok', revision: 'started' });
+  push({ ...stopped, result: 'unavailable' });
+  expect(screen.getByText(/Unavailable/)).toBeVisible();
+  expect(ops()).toEqual([op, op, op, 'work', op]);
+});
+
+it.each(['disable', 'leisure'] as const)('keeps a queued %s across a late original receipt', stop => {
+  vi.useFakeTimers();
+  try {
+    const idle = { mode: 'leisure', working: false } as const;
+    const history = vi.fn();
+    push(idle);
+    render(<LifeSurface messages={[]} openHistory={history} />);
+    click('toggle');
+    click('show_work');
+    act(() => vi.advanceTimersByTime(15_001));
+    click('work');
+    click(stop);
+    push({ ...idle, op: 'show_work', request_id: 'expired', result: 'ok' });
+    expect(history).not.toHaveBeenCalled();
+    expect(ops()).toEqual(['show_work', 'work']);
+    expect(button('toggle')).toHaveTextContent('Preparing');
+    const entered = { revision: 'r2', op: 'work', result: 'ok' } as const;
+    push(entered);
+    push(entered);
+    expect(ops()).toEqual(['show_work', 'work', stop]);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: stop });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['leisure', 'disable'] as const)('delivers a queued %s once while the chat is minimized', stop => {
+  push({ mode: 'leisure', working: false });
+  const { rerender } = render(<App chatSurfaceMode="compact" messages={[]} />);
+  click('toggle');
+  click('work');
+  click(stop);
+  const action = send.mock.calls[0][1];
+  if (action.op !== 'work') throw new Error('expected work');
+  rerender(<App chatSurfaceMode="minimized" messages={[]} />);
+  expect(button('toggle')).toBeNull();
+  const reply = { op: 'work', result: 'ok', revision: 'r2', work_request: action.work_request } as const;
+  push({ ...reply, work_request: 'other' });
+  expect(ops()).toEqual(['work']);
+  push(reply);
+  expect(ops()).toEqual(['work', stop]);
+  rerender(<App chatSurfaceMode="full" messages={[]} />);
+  push(reply);
+  expect(ops()).toEqual(['work', stop]);
+});
+
+it.each(['disconnect', 'timeout', 'role change'])('drops the queued stop on %s while minimized', reason => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    const { rerender } = render(<App chatSurfaceMode="compact" messages={[]} />);
+    click('toggle');
+    click('work');
+    click('disable');
+    rerender(<App chatSurfaceMode="minimized" messages={[]} />);
+    if (reason === 'timeout') act(() => { vi.advanceTimersByTime(15001); });
+    act(() => {
+      if (reason === 'disconnect') push(null);
+      if (reason === 'role change') push({ lanlan_name: 'B' });
+      push({ op: 'work', result: 'ok', revision: 'r2' });
+    });
+    rerender(<App chatSurfaceMode="full" messages={[]} />);
+    expect(ops()).toEqual(['work']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('waits for the retried work receipt instead of interrupting on the expired one', () => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    act(() => vi.advanceTimersByTime(15_001));
+    click('work');
+    click('disable');
+    const workIds = send.mock.calls.map(([, action]) => action.op === 'work' ? action.work_request : undefined);
+    push({ revision: 'expired', op: 'work', result: 'ok', work_request: workIds[0] });
+    push({ revision: 'expired', op: 'work', result: 'stale', work_request: workIds[0] });
+    push({ revision: 'other', op: 'leisure', mode: 'leisure', result: 'ok' });
+    expect(ops()).toEqual(['work', 'work']);
+    expect(workIds[0]).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(workIds[1]).not.toEqual(workIds[0]);
+    push({ revision: 'current', op: 'work', result: 'ok', work_request: workIds[1] });
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'current' }), { op: 'disable' });
+    expect(ops()).toEqual(['work', 'work', 'disable']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects the current stale receipt and never reuses a work id on a new page', () => {
+  render(<LifeSurface messages={[]} />);
+  const start = () => {
+    push({ mode: 'leisure', working: false });
+    click('toggle');
+    click('work');
+    click('disable');
+    const action = send.mock.calls[send.mock.calls.length - 1][1];
+    return action.op === 'work' ? action.work_request : undefined;
+  };
+  const first = start();
+  push(null);
+  const second = start();
+  expect(first).not.toEqual(second);
+  push({ revision: 'old', op: 'work', result: 'ok', work_request: first });
+  push({ revision: 'new', op: 'work', result: 'stale', work_request: second });
+  expect(screen.getByRole('status')).toHaveTextContent(/The work changed/);
+  expect(ops()).toEqual(['work', 'work']);
+});
+
+it('allows manual exit but never guesses which untagged work attempt succeeded after timeout', () => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    act(() => vi.advanceTimersByTime(15_001));
+    click('work');
+    click('disable');
+    push({ op: 'work', result: 'ok', revision: 'unknown' });
+    expect(ops()).toEqual(['work', 'work']);
+    click('leisure');
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'unknown' }), { op: 'leisure' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('allows the next untagged work interruption after a confirmed retry and exit', () => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    act(() => vi.advanceTimersByTime(15_001));
+    click('work');
+    push({ op: 'work', result: 'ok', revision: 'started' });
+    click('leisure');
+    push({ op: 'leisure', mode: 'leisure', working: false, result: 'ok', revision: 'stopped' });
+    click('work');
+    click('disable');
+    push({ op: 'work', result: 'ok', revision: 'new-start' });
+    expect(ops()).toEqual(['work', 'work', 'leisure', 'work', 'disable']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not replay an expired work interruption when its own receipt arrives late', () => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    click('disable');
+    act(() => vi.advanceTimersByTime(15_001));
+    push({ op: 'work', result: 'ok', revision: 'late' });
+    expect(ops()).toEqual(['work']);
+    expect(button('leisure')).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('uses the actual opening outcome, including failure and a pause with no creation', () => {
+  push({ mode: 'leisure', working: false, work: null });
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('work');
+  push({ working: false, work: null, revision: 'r2', op: 'work', result: 'unavailable' });
+  expect(screen.getByRole('status')).toHaveTextContent(/Unavailable/);
+  push({ working: false, opening: 'pending', work: null });
+  expect(screen.getByRole('status')).toHaveTextContent('Preparing');
+  expect(screen.queryByText(/No draft yet/)).toBeNull();
+  push({ working: false, opening: 'failed' });
+  expect(screen.getByRole('status')).toHaveTextContent(/Unavailable/);
+  expect(button('leisure')).toBeEnabled();
+  push({ working: false });
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.getByText(/Paused/)).toBeVisible();
+  push({ working: false, opening: 'pending' });
+  push({ revision: 'started' });
+  expect(screen.getByText(/Creating/)).toBeVisible();
+  expect(screen.queryByText(/Preparing/)).toBeNull();
+  expect(ops()).toEqual(['work']);
+});
+
+it('only forwards an early disable on a matching work receipt for the same mounted role', () => {
+  render(<LifeSurface messages={[]} />);
+  const start = () => {
+    push({ mode: 'leisure', working: false });
+    if (button('toggle').getAttribute('aria-expanded') === 'false') click('toggle');
+    click('work');
+    click('disable');
+  };
+  const opened = { op: 'work', result: 'ok', revision: 'r2' } as const;
+  start();
+  push({ ...opened, result: 'stale' });
+  push(opened);
+  start();
+  push({ ...opened, revision: 'r1', result: 'unavailable' });
+  start();
+  push({ ...opened, mode: 'leisure', result: 'unavailable' });
+  start();
+  push({ creation_enabled: false, working: false });
+  push(opened);
+  start();
+  push({ ...opened, op: 'leisure', mode: 'leisure' });
+  push(opened);
+  start();
+  push({ ...opened, lanlan_name: 'B' });
+  start();
+  push(null);
+  push(opened);
+  start();
+  push(opened);
+  push(opened);
+  expect(ops().filter(op => op !== 'work')).toEqual(['disable']);
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: 'disable' });
+});
+
+it('retires compact hit regions after the studio disappears without clearing a replacement', () => {
+  const event = 'neko:compact-interaction-geometry-refresh';
+  const samples: string[][] = [];
+  const collect = () => samples.push(Array.from(
+    document.querySelectorAll<HTMLElement>('[data-compact-geometry-item]'),
+    node => node.dataset.compactGeometryItem!,
+  ));
+  vi.useFakeTimers();
+  window.addEventListener(event, collect);
+  try {
+    const { unmount } = render(<LifeSurface messages={[]} openHistory={vi.fn()} />);
+    push({});
+    click('toggle');
+    push({ revision: 'r2' });
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples.splice(0)).toEqual([['lifeStudio'], ['lifeStudio', 'lifePanel'], ['lifeStudio', 'lifePanel']]);
+    push(null);
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples.splice(0)).toEqual([[]]);
+    push({});
+    click('toggle');
+    push({ lanlan_name: 'B' });
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples.splice(0)).toEqual([['lifeStudio'], ['lifeStudio', 'lifePanel'], ['lifeStudio']]);
+    unmount();
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples.splice(0)).toEqual([[]]);
+    const full = render(<LifeSurface messages={[]} />);
+    click('toggle');
+    full.unmount();
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples).toEqual([]);
+  } finally {
+    window.removeEventListener(event, collect);
+    vi.useRealTimers();
+  }
+});
+
+it('refreshes a promise when the shelf is opened the next day and keeps the named original separate from the active draft', () => {
+  const appointment = { reserved_for: '2026-12-31', reserved_title: 'Moon', can_reserve: false };
+  push(appointment);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  expect(ops()).toEqual(['sync']);
+  expect(button('cancel')).toBeDisabled();
+  push({ ...appointment, revision: 'r2', op: 'sync', result: 'ok', choices: ['Moon', 'Sun'] });
+  click('choose');
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: 'choose', choice: 0 });
+  const named = { latest_alias: 'Moon', latest_title: 'Moon', work: { ...base.work!, key: 'b', title: 'Autumn' } };
+  push({ ...named, op: 'choose', result: 'ok' });
+  expect(screen.getByText('Autumn')).toBeVisible();
+  expect(button('restore')).toHaveTextContent('Undo');
+  expect(screen.queryByText(/Original title/)).toBeNull();
+  click('show_named');
+  expect(ops()).toEqual(['sync', 'choose', 'show_named']);
+});
+
+it.each(['compact', 'full'] as const)('separates live %s progress from advice based on the request', mode => {
+  const plan: LifePlan = { next: 'cover_layout', naming_day: '2026-12-31', status: 'local',
+    cover_needed_s: 61, journal_needed_s: 30 };
+  const timing = /when you asked.*up to 120 seconds/i;
+  push({ can_compare: true });
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('compare');
+  push({ can_compare: true, plan, op: 'compare', result: 'ok' });
+  expect(button('review')).toBeNull();
+  expect(screen.getByText(/2 min to next stage/)).toBeVisible();
+  expect(screen.queryByText(timing)).toBeNull();
+  push({ can_compare: true, plan: { ...plan, status: 'available' } });
+  expect(button('review')).toHaveTextContent('fees may apply');
+  expect(screen.queryByText(timing)).toBeNull();
+  click('review');
+  expect(button('review')).toBeDisabled();
+  push({ can_compare: true, plan: { ...plan, status: 'pending' }, op: 'review', result: 'ok' });
+  expect(button('review')).toBeNull();
+  expect(screen.queryByText(timing)).toBeNull();
+  fireEvent.pointerDown(document.body);
+  const ready: LifePlan = { ...plan, status: 'ready', advice: {
+    judgment: 'Cover', suggestion: 'Keep title open', conditions: 'If time permits',
+    tradeoff: 'Delay story', uncertainty: 'Availability', ask_user: 'Is that OK?',
+  } };
+  push({ can_compare: true, plan: ready });
+  expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
+  click('toggle');
+  expect(screen.getByText('Keep title open')).toBeVisible();
+  expect(screen.getByText(timing)).toBeVisible();
+  push({ can_compare: true, plan: { ...ready, cover_needed_s: 59 } });
+  expect(screen.getByText(/Playlist cover · 1 min to next stage/)).toBeVisible();
+  expect(screen.getByText('Keep title open')).toBeVisible();
+  expect(screen.getByText(timing)).toBeVisible();
+  push({ can_compare: true, plan: { ...plan, next: 'name_together' } });
+  expect(screen.queryByText('Keep title open')).toBeNull();
+  expect(screen.queryByText(timing)).toBeNull();
+  expect(ops()).toEqual(['compare', 'review']);
+});
+
+it('counts a visible quiet discovery, never a hidden/minimized one', () => {
+  push({ discover: true, mode: 'leisure', working: false, work: { ...base.work!, stage: 4, complete: true } });
+  const { container } = render(<LifeSurface messages={[]} />);
+  const toggle = button('toggle');
+  expect(toggle).toHaveTextContent('New work');
+  container.classList.add('is-minimized');
+  watched.get(toggle)!(true);
+  container.classList.remove('is-minimized');
+  watched.get(toggle)!(false);
+  expect(send).not.toHaveBeenCalled();
+  watched.get(toggle)!(true);
+  expect(ops()).toEqual(['displayed']);
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+});
+
+it.each(['compact', 'full'] as const)('acknowledges only the matching rendered %s original after image load', mode => {
+  push({});
+  const id = 'hobby:life:ab12';
+  const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Original', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  const { rerender } = render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('show_work');
+  push({ op: 'show_work', request_id: id, result: 'ok' });
+  rerender(<App chatSurfaceMode={mode} messages={[{ ...work, id: 'other' }, work]} />);
+  const [other, original] = screen.getAllByAltText('Original');
+  expect(watched.has(other)).toBe(false);
+  expect(watched.has(original)).toBe(true);
+  watched.get(original)!(true);
+  expect(ops()).toEqual(['show_work']);
+  Object.defineProperties(original, { complete: { value: true }, naturalWidth: { value: 360 } });
+  fireEvent.load(original);
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+  expect(ops()).toEqual(['show_work', 'opened']);
+});
+
+it.each(['pending', 'ok', 'unavailable', 'send failure', 'timeout', 'revision', 'role', 'work'] as const)(
+  'acknowledges only a still-current original during a reservation refresh (%s)', result => {
+    vi.useFakeTimers();
+    try {
+      const appointment = { reserved_for: '2027-01-02', reserved_title: 'Moon' };
+      const id = 'hobby:life:refresh';
+      const cover: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+        blocks: [{ type: 'image', alt: 'Loading cover', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+      push({});
+      const { rerender } = render(<App chatSurfaceMode="full" messages={[]} />);
+      click('toggle');
+      click('show_work');
+      push({ ...appointment, op: 'show_work', result: 'ok', request_id: id });
+      rerender(<App chatSurfaceMode="full" messages={[cover]} />);
+      const image = screen.getByAltText('Loading cover');
+      const observe = watched.get(image)!;
+      observe(true);
+      if (result === 'send failure') send.mockReturnValueOnce(false);
+      click('toggle');
+      expect(ops()).toEqual(['show_work', 'sync']);
+      if (result === 'timeout') act(() => { vi.advanceTimersByTime(15001); });
+      if (result === 'revision') push({ ...appointment, revision: 'r2' });
+      if (result === 'role') push({ ...appointment, lanlan_name: 'B' });
+      if (result === 'work') push({ ...appointment, work: { ...base.work!, key: 'b' } });
+      if (result === 'ok' || result === 'unavailable') push({ ...appointment, op: 'sync', result });
+      Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 300 } });
+      fireEvent.load(image);
+      observe(true);
+      if (['revision', 'role', 'work'].includes(result)) {
+        expect(ops()).toEqual(['show_work', 'sync']);
+      } else {
+        if (result === 'pending') push({ ...appointment, op: 'sync', result: 'ok' });
+        expect(ops()).toEqual(['show_work', 'sync', 'opened']);
+        expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+        expect(watched.has(image)).toBe(false);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(['unavailable', 'ok'] as const)('keeps a loading original only if the book does not replace it (%s)', result => {
+  push({});
+  const id = 'hobby:life:loading';
+  const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Still loading', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  render(<App chatSurfaceMode="full" messages={[work]} />);
+  click('toggle');
+  click('show_work');
+  push({ op: 'show_work', request_id: id, result: 'ok' });
+  const image = screen.getByAltText('Still loading');
+  const observe = watched.get(image)!;
+  observe(true);
+  click('toggle');
+  click('show_book');
+  push({ op: 'show_book', result, request_id: result === 'ok' ? 'hobby:life:book' : undefined });
+  Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 300 } });
+  fireEvent.load(image);
+  observe(true);
+  expect(ops()).toEqual(result === 'ok' ? ['show_work', 'show_book'] : ['show_work', 'show_book', 'opened']);
+  if (result !== 'ok') expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+});
+
+it('waits for the matching cover to be visible after changing layouts', () => {
+  push({});
+  const id = 'hobby:life:switch';
+  const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Switched', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  const { rerender } = render(<App chatSurfaceMode="compact" messages={[]} />);
+  click('toggle');
+  click('show_work');
+  push({ op: 'show_work', request_id: id, result: 'ok' });
+  rerender(<App chatSurfaceMode="compact" messages={[work]} />);
+  const first = screen.getByAltText('Switched');
+  const oldObserver = watched.get(first)!;
+  oldObserver(true);
+  rerender(<App chatSurfaceMode="minimized" messages={[work]} />);
+  expect(watched.has(first)).toBe(false);
+  rerender(<App chatSurfaceMode="full" messages={[work]} />);
+  const original = screen.getByAltText('Switched');
+  expect(watched.has(original)).toBe(true);
+  Object.defineProperties(original, { complete: { value: true }, naturalWidth: { value: 300 } });
+  fireEvent.load(original);
+  oldObserver(true);
+  expect(ops()).toEqual(['show_work']);
+  watched.get(original)!(true);
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+  expect(ops()).toEqual(['show_work', 'opened']);
+  expect(watched.has(original)).toBe(false);
+});
+
+it.each(['collapse', 'preview'])('observes the replacement original after compact history %s without new messages', async reason => {
+  push({});
+  const id = 'hobby:life:reopen';
+  const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Reopened', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  const toggleHistory = () => fireEvent.click(document.querySelector('.compact-history-visibility-handle')!);
+  const load = (image: HTMLElement) => {
+    Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 360 } });
+    fireEvent.load(image);
+  };
+  const key = 'neko.reactChatWindow.compactExportHistoryOpen';
+  vi.useFakeTimers();
+  try {
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify(['screenshot', 'export']));
+    render(<App chatSurfaceMode="compact" compactChatState="input" messages={[work]} />);
+    click('toggle');
+    click('show_work');
+    push({ op: 'show_work', request_id: id, result: 'ok' });
+    const first = screen.getByAltText('Reopened');
+    const oldObserver = watched.get(first)!;
+    oldObserver(true);
+    if (reason === 'preview') {
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      fireEvent.click(document.querySelector('.compact-input-tool-item-export')!);
+      fireEvent.click(document.querySelector('.compact-export-history-export')!);
+      expect(document.querySelector('.compact-export-preview-region')).toBeInTheDocument();
+    } else {
+      toggleHistory();
+      // The retiring node is still connected during the closing animation.
+      expect(first).toBeInTheDocument();
+    }
+    expect(watched.has(first)).toBe(false);
+    load(first);
+    oldObserver(true);
+    expect(ops()).toEqual(['show_work']);
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS + 1); });
+    expect(first).not.toBeInTheDocument();
+    if (reason === 'preview') fireEvent.click(document.querySelector('.compact-export-preview-back')!);
+    else toggleHistory();
+    const next = screen.getByAltText('Reopened');
+    expect(next).not.toBe(first);
+    oldObserver(true);
+    expect(ops()).toEqual(['show_work']);
+    const newObserver = watched.get(next)!;
+    newObserver(true);
+    load(next);
+    newObserver(true);
+    expect(ops()).toEqual(['show_work', 'opened']);
+    expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+    expect(watched.has(first)).toBe(false);
+    expect(watched.has(next)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    window.localStorage.removeItem(key);
+    window.localStorage.removeItem(COMPACT_TOOLBAR_STORAGE_KEY);
+  }
+});

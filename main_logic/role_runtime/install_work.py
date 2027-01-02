@@ -26,24 +26,36 @@ _DESK_REQUESTS = frozenset({
 })
 
 
+_SWITCHES = {"focus": "NEKO_FOCUS_TIMER", "hobbies": "NEKO_HOBBIES"}
+
+
+def locked(feature: str) -> bool:
+    """A non-default override other than '1' explicitly disables this feature."""
+    return os.getenv(_SWITCHES[feature]) not in (None, "1")
+
+
+def resolve_choice(feature: str, choices) -> bool:
+    """Apply the environment override to an already loaded settings snapshot."""
+    from utils.conversation_settings_constants import WORK_COMPANION_KEYS
+
+    default = feature == "focus" or os.getenv(_SWITCHES[feature]) == "1"
+    return not locked(feature) and choices.get(WORK_COMPANION_KEYS[feature], default) is True
+
+
 async def selected(feature: str) -> bool | None:
     """Return the effective choice, or None if committed settings could not be read."""
-    from utils.conversation_settings_constants import WORK_COMPANION_KEYS
-    switch = {"focus": "NEKO_FOCUS_TIMER", "hobbies": "NEKO_HOBBIES"}[feature]
-    choice = os.getenv(switch)
-    if choice not in (None, "1"):
+    if locked(feature):
         return False
     try:
         from utils.preferences import aload_global_conversation_settings
 
-        if feature == "hobbies" and choice is None:
+        if feature == "hobbies" and os.getenv(_SWITCHES[feature]) is None:
             choices = await aload_global_conversation_settings(strict=True, work_default=True)
         else:
             choices = await aload_global_conversation_settings(strict=True)
     except Exception:
         return None
-    default = feature == "focus" or choice == "1"
-    return choices.get(WORK_COMPANION_KEYS[feature], default) is True
+    return resolve_choice(feature, choices)
 
 
 def _notice(manager, phase):
@@ -70,6 +82,12 @@ async def send_action_state(manager, websocket):
         return
     owner = getattr(manager, "_role_runtime", None)
     work = owner.component("work") if owner is not None else None
+    if work is not None and websocket is not None and getattr(manager, "websocket", None) is websocket:
+        # Both reconnect and promotion bind the live desk here. A reader
+        # gets the same quiet snapshot without starting any work.
+        from . import life_settings
+
+        life_settings.resume_creation(owner)
     quiet = work._sync_quiet(snapshot=websocket) if work is not None else False
     await _send_quiet(manager, websocket, quiet)
 
@@ -230,6 +248,10 @@ class WorkDesk:
             life.transition(until, working, state.deadline)
         self.revision += 1
         observe_stage(self.owner, "brainstem")
+        if life is not None:
+            from . import life_planning
+
+            life_planning.refresh(self.owner, source="brainstem")
 
     def _elapsed(self) -> None:
         if self._closed:
@@ -295,6 +317,10 @@ class WorkDesk:
             raise ValueError("unknown mode")
         self._cancel_pending()
         if self.mode == mode and self.invited == invited:
+            # The timer can still be running after a studio slot was refused.
+            # A new explicit work request may retry without resetting the timer.
+            if mode == "work" and (life := self.owner.component("life")) is not None:
+                life.ensure_work()
             return
         if self.mode == "work":
             self.timer.clear_bookmark()

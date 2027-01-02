@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import InitVar, dataclass, field, replace
 from inspect import iscoroutine, iscoroutinefunction
 from typing import Literal
 
-from .runtime import RoleRuntime, SessionScope
+from .runtime import FirstSessionScope, RoleRuntime, SessionScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,12 +20,14 @@ class Turn:
     revision: int
     can_read_advice: bool = field(default=True, kw_only=True)
     speech_rotation: tuple[str | None, str] | None = field(default=None, kw_only=True, repr=False)
-    _scope: SessionScope = field(init=False, repr=False, compare=False)
+    _allow_first_session: InitVar[bool] = field(default=False, kw_only=True)
+    _scope: SessionScope | FirstSessionScope = field(init=False, repr=False, compare=False)
     _reload_generation: int = field(init=False, repr=False)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _allow_first_session: bool) -> None:
         object.__setattr__(self, "_reload_generation", self.owner.reload_generation)
-        object.__setattr__(self, "_scope", SessionScope(self.owner))
+        scope = FirstSessionScope if _allow_first_session else SessionScope
+        object.__setattr__(self, "_scope", scope(self.owner))
 
     def current(self) -> bool:
         return self._scope.current(self.owner, self.revision, self._reload_generation)

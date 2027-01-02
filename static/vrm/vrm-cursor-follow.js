@@ -501,22 +501,32 @@ class CursorFollowController {
     //  updateTarget(delta) — 每帧更新眼睛目标位置
     //  调用时机：在 mixer.update 之前
     // ════════════════════════════════════════════════════════════════
-    updateTarget(delta) {
+    updateTarget(delta, workPose) {
         if (!this._initialized || !this.eyesTarget || !this.manager) return;
-        if (!this._enabled && !this._disabling) return;
+        if (this._deskGaze && !workPose && (!this._hasPointerInput || this._userDisabled || !this._enabled)) {
+            this.reset();
+            // Detaching a target leaves three-vrm's last yaw/pitch applied. Release only
+            // our desk gaze, once, before the next animation can supply its own gaze.
+            const lookAt = this.manager.currentModel?.vrm?.lookAt;
+            if (!this._enabled && lookAt?.target === this.eyesTarget) lookAt.reset?.();
+        }
+        this._deskGaze = !!workPose;
+        if (!workPose && !this._enabled && !this._disabling) return;
         // 首次 pointermove 前跳过，避免未知鼠标坐标导致首帧朝向异常
-        if (!this._hasPointerInput) return;
+        if (!workPose && !this._hasPointerInput) return;
 
-        // ── 回正过渡：仅执行眼球阻尼衰减 + eyesTarget 重建，不再求解新目标 ──
-        if (this._disabling) {
+        // Reuse the damped return-to-center path. No pointer sampling at the desk.
+        if (workPose || this._disabling) {
             this._elapsedTime += delta;
             const D = CURSOR_FOLLOW_DEFAULTS;
             const camera = this.manager.camera;
             if (!camera) return;
 
             const eyeAlpha = 1 - Math.exp(-delta * D.eyeSmoothSpeed);
-            this._eyeYaw += (0 - this._eyeYaw) * eyeAlpha;
-            this._eyePitch += (0 - this._eyePitch) * eyeAlpha;
+            const yaw = workPose ? workPose.x * this.eyeMaxYawDeg * Math.PI / 180 : 0;
+            const pitch = workPose ? workPose.y * this.eyeMaxPitchDownDeg * Math.PI / 180 : 0;
+            this._eyeYaw += (yaw - this._eyeYaw) * eyeAlpha;
+            this._eyePitch += (pitch - this._eyePitch) * eyeAlpha;
 
             // 重建 eyesTarget 位置（与正常路径 line 545-556 相同逻辑）
             const headPosForEye = this._getHeadWorldPos();
