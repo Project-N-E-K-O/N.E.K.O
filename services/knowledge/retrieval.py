@@ -34,11 +34,15 @@ from typing import Collection, Iterable, Mapping, Sequence
 import numpy as np
 
 from .store import StoredEntry, VectorSnapshot
+from .topics import TopicGroups, content_tags, whole_names_only
 from .text import (
+    coverage_tokens,
     drop_trailing_decoration,
+    has_hangul,
     is_cjk_token,
+    is_korean_name_suffix,
     loose_surface,
-    query_tokens,
+    korean_word_bases,
     search_tokens,
     search_view,
     strict_surface,
@@ -80,29 +84,34 @@ class SemanticMatch:
 def token_coverage(query: str, entry: StoredEntry) -> float:
     """Share of the query's distinct tokens that also occur in the entry.
 
-    Content can be long (all of it is indexed), so instead of tokenizing it
-    each token is looked up as a substring of the normalized text. The query
-    side is bounded like the FTS query, so a long query cannot multiply that
-    work.
+    Match whole words, allowing particles on Hangul nouns. Other CJK
+    tokens may occur inside a run. The query is bounded like the FTS query.
 
     Words glued to a symbol count on neither side: "C" does not cover "C++"
     (whose "c" FTS indexes all the same), nor "C++" a plain "C".
     """
-    wanted = set(query_tokens(query, unglued=True))
+    wanted = coverage_tokens(query)
     if not wanted:
         return 0.0
-    parts = [entry.title, entry.summary, entry.content, *entry.tags]
+    parts = [entry.title, entry.summary, entry.content, *content_tags(entry.tags)]
     for values in entry.terms.values():
         parts.extend(values)
     haystack = search_view("\n".join(parts))
     words = unglued_word_runs(haystack)
     cjk = unglued_cjk_text(haystack)
-    # CJK bigrams may sit anywhere inside a run; other tokens are whole words,
-    # matching how FTS indexed them ("he" is not in "the"). Either way, runs
-    # glued to a symbol do not count.
+    korean = {token for token in wanted if has_hangul(token)}
     present = sum(
-        1 for token in wanted if (token in cjk if is_cjk_token(token) else token in words)
+        token in cjk if is_cjk_token(token) else token in words for token in wanted if token not in korean
     )
+    if korean:
+        bases = {base for word in words if has_hangul(word) for base in korean_word_bases(word)}
+        for token in korean:
+            # Two distinct words can lose a particle and leave the same single
+            # syllable. Count such a short noun only if one side spells it out.
+            if token in words or token in bases or any(
+                base in words or (len(base) > 1 and base in bases) for base in korean_word_bases(token)
+            ):
+                present += 1
     return present / len(wanted)
 
 
@@ -118,7 +127,10 @@ def names_in_query(query: str, entry: StoredEntry) -> bool:
     """
     query_runs: list[str] | None = None
     query_surface = ""
-    for name in (entry.title, *entry.terms.get("alias", ())):
+    names = (entry.title, *entry.terms.get("alias", ()))
+    if whole_names_only(entry.tags):
+        return any(_is_whole_text(query, name) for name in names)
+    for name in names:
         surface = strict_surface(name)
         if not surface:
             continue
@@ -166,6 +178,8 @@ def named_in_text(
     query_runs: list[str] | None = None
     text_surface = ""
     names = (entry.title, *entry.terms.get("alias", ()), *entry.terms.get("recognition", ()))
+    if whole_names_only(entry.tags):
+        return any(_is_whole_text(text, name) for name in names)
     for name in names:
         if not strict_surface(name):
             continue
@@ -206,6 +220,12 @@ def _phrase_in(name_runs: list[str], query_runs: list[str]) -> bool:
 
 
 def _run_matches(name_run: str, query_run: str, *, first: bool, last: bool) -> bool:
+    if has_hangul(name_run):
+        if name_run == query_run:
+            return True
+        if not last or not query_run.startswith(name_run):
+            return False
+        return is_korean_name_suffix(query_run[len(name_run):])
     if not is_cjk_token(name_run):
         return name_run == query_run
     if first and last:
@@ -493,6 +513,7 @@ def fuse(
     entries: Mapping[int, StoredEntry],
     usable: set[int],
     limit: int,
+    language: str | None = None,
 ) -> list[RankedHit]:
     """Combine the three signals into at most ``limit`` qualified hits."""
     exact = [entry_id for entry_id in exact_ids if entry_id in usable]
@@ -521,6 +542,7 @@ def fuse(
         *exact,
         *sorted(scores, key=lambda entry_id: -scores[entry_id]),
     ]))
+    ordered = TopicGroups(entries).representatives(ordered, language)
     return [
         RankedHit(
             entry_id=entry_id,

@@ -242,6 +242,8 @@ def test_symbol_names_are_still_named_as_written(text, title):
     "text, title, expected",
     [
         ("Tell me about Python", "Python", True),
+        ("프라이버시 설정", "프라이버시", True),
+        ("오늘 프라이버시++", "프라이버시", False),
         ('What is "Python"?', "Python", True),
         ("What is “Python”?", "Python", True),
         ("is `Python` slow?", "Python", True),

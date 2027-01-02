@@ -232,6 +232,52 @@ async def test_update_and_republished_metadata_replace_the_record(tmp_path):
         await service.stop()
 
 
+@pytest.mark.parametrize("original", ["untagged", "tagged", "renamed"])
+async def test_subscription_update_keeps_new_translations_of_disabled_topics_off(tmp_path, original):
+    def delivery(title, locale):
+        return {"title": title, "content": title, "tags": [f"translation:delivery:{locale}"]}
+
+    service = await _started(tmp_path)
+    try:
+        payload = _pack()
+        key = payload["pack_id"]
+        if original == "untagged":
+            payload["entries"].append({"title": "Delivery", "content": "Delivery"})
+        else:
+            payload["entries"].extend([delivery("Delivery", "en"), delivery("Livraison", "fr")])
+        assert (await _subscribe(service, payload))["state"] == "active"
+        await service.set_pack_enabled(key, True)
+        await service.set_pack_auto_context(key, True)
+        await service.set_entry_disabled(key, "Delivery", True)
+        assert not (await service.turn_context(text="Delivery", language="en"))["knowledge"]["card_ids"]
+        if original != "untagged":
+            assert not (await service.turn_context(text="Livraison", language="fr"))["knowledge"]["card_ids"]
+
+        if original == "untagged":
+            payload["entries"][1:] = [delivery("Delivery", "en"), delivery("Livraison", "fr")]
+        if original == "renamed":
+            payload["entries"][1:] = [delivery("Shipping", "en"), delivery("Expédition", "fr")]
+            # Reusing a former title for another topic must not move the opt-out.
+            payload["entries"].append({"title": "Delivery", "content": "Parcel", "tags": ["translation:parcel:en"]})
+        payload["entries"].append(delivery("Entrega", "es"))
+        assert (await _subscribe(service, payload, version="2.0.0"))["state"] == "active"
+        assert not (await service.turn_context(text="Entrega", language="es"))["knowledge"]["card_ids"]
+        assert not (await service.query(query="Entrega", language="es"))["card_ids"]
+        record = load_registry(tmp_path).packs[key]
+        assert record.enabled and record.auto_context
+        expected = {"shipping", "expédition"} if original == "renamed" else {"delivery", "livraison"}
+        assert set(record.disabled_titles) == expected | {"entrega"}
+        assert (await service.query(query="Kotatsu"))["card_ids"] == [f"{key}/kotatsu"]
+
+        await service.stop()
+        service = await _started(tmp_path)
+        assert not (await service.turn_context(text="Entrega", language="es"))["knowledge"]["card_ids"]
+        await service.set_entry_disabled(key, "Entrega", False)
+        assert (await service.turn_context(text="Entrega", language="es"))["knowledge"]["card_ids"] == [f"{key}/entrega"]
+    finally:
+        await service.stop()
+
+
 async def test_an_update_cannot_change_the_material_type(tmp_path):
     service = await _started(tmp_path)
     try:

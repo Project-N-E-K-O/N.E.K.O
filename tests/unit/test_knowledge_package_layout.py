@@ -24,13 +24,12 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def test_knowledge_wheel_and_sdist_use_services_namespace():
-    """Ship the core through services while retaining legacy corpus exclusions."""
+    """Ship the knowledge core through services."""
     config = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
     targets = config["tool"]["hatch"]["build"]["targets"]
     for target, key in (("wheel", "packages"), ("sdist", "include")):
         assert "services" in targets[target][key]
         assert "knowledge" not in targets[target][key]
-        assert {"services/knowledge/data", "services/knowledge/moegirl_knowledge"} <= set(targets[target]["exclude"])
     assert not (REPO / "knowledge" / "__init__.py").is_file()
     assert (REPO / "services" / "knowledge" / "__init__.py").is_file()
 

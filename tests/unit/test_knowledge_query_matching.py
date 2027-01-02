@@ -132,6 +132,40 @@ def test_latin_coverage_counts_whole_words_only():
     )) == 1.0
 
 
+def test_korean_coverage_and_name_with_particle():
+    from services.knowledge.retrieval import named_in_text, token_coverage
+    from services.knowledge.store import StoredEntry
+
+    entry = StoredEntry(1, "guide", "프라이버시 모드", {}, [], "", "", False)
+    assert token_coverage("프라이버시 모드", entry) == 1.0
+    assert named_in_text("프라이버시 모드가 뭐야?", entry, min_cjk_chars=2, min_latin_chars=3)
+
+
+def test_lookup_folds_qualified_translations_before_limiting():
+    from services.knowledge.retrieval import fuse
+    from services.knowledge.store import StoredEntry
+
+    # Entries 1/2/3 translate one topic, 4 is another topic, and 5 is
+    # an independent user's card with the same title as the guide's.
+    tags = ["translation:a:ja", "translation:a:en", "translation:a:zh", "translation:b:zh", "translation:a:zh"]
+    entries = {
+        i: StoredEntry(i, "notes" if i == 5 else "guide", "title", {}, [tag], "", "", False)
+        for i, tag in enumerate(tags, 1)
+    }
+
+    def pick(eligible, language):
+        hits = fuse(
+            "title", exact_ids=list(entries), lexical_ids=[], semantic=[], entries=entries,
+            usable=set(eligible), limit=3, language=language,
+        )
+        return [hit.entry_id for hit in hits]
+
+    assert pick(entries, "zh-CN") == [3, 4, 5]
+    assert pick(entries, "schinese") == [3, 4, 5]
+    assert pick([1, 2, 4, 5], "zh-CN") == [1, 4, 5]
+    assert pick(entries, None) == [1, 4, 5]
+
+
 async def test_exact_matches_keep_meaningful_symbols(tmp_path):
     entries = [
         {"title": "C", "content": "The C language."},
@@ -377,6 +411,35 @@ async def test_sampling_matches_whole_tags_ignoring_case(tmp_path):
     try:
         await _import(service, _pack(entries=entries))
         rows = await asyncio.to_thread(service._store.entries_with_tag, "SNACK", ["demo-memes"])
-        assert [title for _id, _pack_id, title in rows] == ["Exact tag"]
+        assert [row.title for row in rows] == ["Exact tag"]
+    finally:
+        await service.stop()
+
+
+async def test_sampling_selects_one_eligible_edition_per_pack_topic(tmp_path, monkeypatch):
+    def card(title, *tags):
+        return {"title": title, "content": title, "tags": list(tags)}
+
+    service = await _started(tmp_path)
+    try:
+        await _import(service, _pack("first-pack", entries=[
+            card("Français", "shelf", "translation:loan:fr"),
+            card("Québécois", "shelf", "translation:loan:fr-ca"),
+            card("日本語", "shelf", "translation:loan:ja"),
+            card("English", "other", "translation:loan:en"),
+            card("No translation", "shelf"),
+        ]))
+        await _import(service, _pack("second-pack", entries=[card("Same topic ID", "shelf", "translation:loan:en")]))
+        for language, reverse, preferred in [
+            ("fr-CA", False, "Québécois"), ("ja-JP", False, "日本語"),
+            ("en", False, "Français"), ("en", True, "日本語"),
+        ]:
+            # With no tagged English edition, either end of the eligible
+            # translations can win the tie, independent of insertion order.
+            monkeypatch.setattr(query_module.random, "shuffle", lambda ids: ids.sort(reverse=reverse))
+            result = await service.query(query="shelf", mode="sample", language=language, limit=10)
+            titles = {hit["title"] for hit in result["hits"]}
+            assert len(result["hits"]) == 3
+            assert titles == {"No translation", "Same topic ID", preferred}
     finally:
         await service.stop()

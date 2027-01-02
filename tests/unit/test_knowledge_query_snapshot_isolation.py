@@ -98,7 +98,7 @@ async def test_entries_disabled_in_the_query_snapshot_stay_hidden(tmp_path):
     try:
         await _import(service, _pack())
         await service.set_entry_disabled("demo-memes", "绝绝子", True)
-        await asyncio.to_thread(service._store.set_disabled, "demo-memes", "绝绝子", False)
+        assert await asyncio.to_thread(service._store.sync_disabled, "demo-memes", ()) == 1
         assert (await service.query(query="绝绝子"))["result"] == "miss"
     finally:
         await service.stop()
@@ -147,7 +147,7 @@ async def test_lookup_passes_disabled_entries_to_semantic_search(tmp_path, monke
         # Re-enabled in the index while the query's registry snapshot still
         # disables it: excluded all the same.
         snapshot = service._registry
-        await asyncio.to_thread(service._store.set_disabled, "demo-memes", "绝绝子", False)
+        assert await asyncio.to_thread(service._store.sync_disabled, "demo-memes", ()) == 1
         await asyncio.to_thread(service._queries._semantic_search, None, vector, ["demo-memes"], snapshot)
         assert seen["excluded"] == {row.entry_id}
     finally:
@@ -164,7 +164,7 @@ async def test_sampling_skips_entries_the_snapshot_disables(tmp_path):
         await _import(service, _pack(entries=entries))
         await service.set_entry_disabled("demo-memes", "Hidden", True)
         # Re-enabling writes the index first; the registry still says disabled.
-        await asyncio.to_thread(service._store.set_disabled, "demo-memes", "Hidden", False)
+        assert await asyncio.to_thread(service._store.sync_disabled, "demo-memes", ()) == 1
         for _ in range(20):
             result = await service.query(query="snack", mode="sample", limit=1)
             assert result["result"] == "matched"
@@ -182,8 +182,8 @@ async def test_snapshot_disabled_entries_do_not_crowd_the_lexical_window(tmp_pat
         await _import(service, _pack(entries=entries))
         for i in range(3):
             await service.set_entry_disabled("demo-memes", f"Hidden {i}", True)
-            # Re-enabled in the index; the registry snapshot still disables it.
-            await asyncio.to_thread(service._store.set_disabled, "demo-memes", f"Hidden {i}", False)
+        # Re-enabled in the index; the registry snapshot still disables all three.
+        assert await asyncio.to_thread(service._store.sync_disabled, "demo-memes", ()) == 3
         result = await service.query(query="zanzibar")
         assert result["result"] == "matched"
         assert [hit["title"] for hit in result["hits"]] == ["Shown"]

@@ -95,6 +95,60 @@ def test_tool_is_registered_only_while_knowledge_is_available():
     assert len(manager.fired) == 2
 
 
+def test_first_chat_can_request_context_before_the_availability_refresh():
+    assert public_knowledge.should_request_turn_context()
+    public_knowledge.note_availability({"ready": False, "tool_available": False})
+    assert public_knowledge.should_request_turn_context()
+    assert not public_knowledge.tool_available()
+    public_knowledge.note_availability({"ready": True, "tool_available": False})
+    assert not public_knowledge.should_request_turn_context()
+    public_knowledge.note_availability({"ready": True, "tool_available": True})
+    assert public_knowledge.should_request_turn_context()
+
+
+@pytest.mark.parametrize("status", [200, 503])
+async def test_startup_refresh_keeps_in_flight_first_turn(memory_server, monkeypatch, status):
+    import time
+
+    from main_logic import turn_context
+
+    # A cold start can happen long after the machine booted.
+    monkeypatch.setattr(public_knowledge, "AVAILABILITY_EXPIRY_SECONDS", -1.0)
+    memory_server(lambda request: httpx.Response(
+        status, json={"ok": True, "ready": False, "tool_available": False},
+    ))
+
+    async def query(_url, payload, *, deadline):
+        await public_knowledge._refresh_availability(48912)
+        assert not public_knowledge.tool_available()
+        return {"ok": True, "tool_available": True,
+                "knowledge": {"context": "guide body", "card_ids": ["guide/entry"]}}
+
+    monkeypatch.setattr(turn_context, "_post_json", query)
+    assert public_knowledge.should_request_turn_context()
+    result = await turn_context._fetch_knowledge(48912, "guide", [], "en", time.monotonic() + 3)
+    context = turn_context.build_turn_context({"knowledge": result}, "en")
+    assert context and context.resident_ids == ("guide/entry",)
+    public_knowledge.note_availability({"ready": True, "tool_available": False})
+    assert not context.resident_valid()
+
+
+def test_unknown_startup_expires_even_with_repeated_unready_replies(monkeypatch):
+    from types import SimpleNamespace
+
+    now = 1000.0
+    monkeypatch.setattr(public_knowledge, "time", SimpleNamespace(monotonic=lambda: now))
+    public_knowledge.reset_for_tests()
+    now += 5 * public_knowledge.AVAILABILITY_RETRY_SECONDS
+    assert public_knowledge.should_request_turn_context()
+    for _ in range(3):
+        now += public_knowledge.AVAILABILITY_RETRY_SECONDS
+        public_knowledge.note_availability({"ready": False, "tool_available": False})
+        assert not public_knowledge.should_request_turn_context()
+    public_knowledge.note_availability({"ready": True, "tool_available": True})
+    assert public_knowledge.should_request_turn_context()
+
+
 def test_unchanged_availability_does_not_resync():
     manager = _manager()
     manager._register_builtin_tools()

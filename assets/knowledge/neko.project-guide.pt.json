@@ -1,0 +1,2680 @@
+{
+  "schema_version": 1,
+  "pack_id": "neko.project-guide.pt",
+  "material_type": "knowledge",
+  "source": {
+    "name": "Guia de uso do Project N.E.K.O.",
+    "homepage": "https://github.com/Project-N-E-K-O/N.E.K.O",
+    "license": "Apache-2.0"
+  },
+  "entries": [
+    {
+      "title": "Primeiros passos no Project N.E.K.O.",
+      "terms": {
+        "alias": [
+          "Projeto NEKO"
+        ],
+        "recognition": [
+          "O que é NEKO?",
+          "Como abrir os ajustes?",
+          "Onde fica o menu?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Sobre o projeto",
+        "Português",
+        "translation:guide-001:pt"
+      ],
+      "summary": "Converse por texto ou voz e jogue com sua companheira. Clique no botão de ajustes ao lado dela para abrir o painel rápido.",
+      "content": "Em “Ajustes” você configura conversa, voz e personagem. Em “Serviço IA” você troca de provedor."
+    },
+    {
+      "title": "O que fazer com sua companheira",
+      "terms": {
+        "alias": [
+          "Recursos do NEKO"
+        ],
+        "recognition": [
+          "O que você pode fazer?",
+          "Dá para jogar com ela?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Sobre o projeto",
+        "Português",
+        "translation:guide-002:pt"
+      ],
+      "summary": "Conte como foi seu dia, compartilhe a tela, jogue ou permita que ela use ferramentas.",
+      "content": "Para ela puxar assunto, ative “Bate-papo proativo” em “Ajustes” → “Conversa” e escolha temas. Crie personagens em “Ajustes” → “Personagem” → “Cartão de personagem”."
+    },
+    {
+      "title": "Mudar o idioma da interface",
+      "terms": {
+        "alias": [
+          "Idiomas dos menus"
+        ],
+        "recognition": [
+          "Como colocar a interface em português?",
+          "Quais idiomas o aplicativo aceita?",
+          "Como mudar o idioma?",
+          "Como alterar o idioma da interface?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Ajustes",
+        "Português",
+        "translation:guide-005:pt"
+      ],
+      "summary": "Nas versões para computador compatíveis, “Ajustes” → “Aparência” → “Idioma da interface” oferece chinês simplificado e tradicional, inglês, japonês, coreano, russo, espanhol e português.",
+      "content": "Mudar o idioma da interface também atualiza a preferência da personagem atual. Se a preferência salva mudar, as conversas recentes dela serão apagadas. Exporte antes as que quiser guardar. Para ajustar apenas as respostas, selecione a personagem em “Ajustes” → “Personagem” → “Cartão de personagem” e altere “Preferência de idioma” em “Configurações avançadas”."
+    },
+    {
+      "title": "Consultar a versão e relatar problemas",
+      "terms": {
+        "alias": [
+          "Enviar comentários"
+        ],
+        "recognition": [
+          "Qual é a minha versão?",
+          "Como relatar um erro?",
+          "Como exportar logs?",
+          "Como exportar os registros?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Instruções",
+        "Português",
+        "translation:guide-009:pt"
+      ],
+      "summary": "No computador, consulte a versão e as atualizações em “Ajustes” → “Sobre”.",
+      "content": "Se aparecer “Comentários”, informe a versão, os passos e o erro. Oculte dados pessoais e chaves nas capturas. No computador, clique em “Exportar logs” no topo de “Memória”. Verifique se há dados pessoais antes de compartilhar os registros."
+    },
+    {
+      "title": "Escolher onde guardar os dados no primeiro uso",
+      "terms": {
+        "alias": [
+          "Local inicial dos dados"
+        ],
+        "recognition": [
+          "Onde salvo os dados na primeira vez?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Configuração inicial",
+        "Português",
+        "translation:guide-013:pt"
+      ],
+      "summary": "No aviso inicial, escolha “Local de armazenamento recomendado” para aceitar a sugestão ou “Outro local” para escolher outra pasta.",
+      "content": "Confira origem e destino. Para uma pasta personalizada, clique em “Usar este local” e revise a prévia antes de confirmar."
+    },
+    {
+      "title": "Mover os dados para outra pasta",
+      "terms": {
+        "alias": [
+          "Troca de disco"
+        ],
+        "recognition": [
+          "Como mudar os dados de disco?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Configuração inicial",
+        "Português",
+        "translation:guide-014:pt"
+      ],
+      "summary": "Abra “Memória” → “Configurações” → “Alterar local” ou, no computador, “Ajustes” → “Desktop” → “Alterar local de armazenamento”.",
+      "content": "Escolha a pasta e confira caminhos, espaço e prévia. Confirmar reinicia o aplicativo. Por padrão os dados anteriores são mantidos."
+    },
+    {
+      "title": "Usar o serviço gratuito sem chave",
+      "terms": {
+        "alias": [
+          "Plano gratuito"
+        ],
+        "recognition": [
+          "Preciso de chave de API para começar?"
+        ]
+      },
+      "tags": [
+        "Modelos e serviços",
+        "Seleção de modelo",
+        "Português",
+        "translation:guide-016:pt"
+      ],
+      "summary": "Em “Serviço IA” escolha “Grátis” para começar sem chave pessoal.",
+      "content": "Se tiver uma chave, escolha “Sua própria chave”. Assinantes podem consultar “Assinatura”. Limites e preços variam por serviço."
+    },
+    {
+      "title": "Configurar um provedor de IA",
+      "terms": {
+        "alias": [
+          "Chave de API própria"
+        ],
+        "recognition": [
+          "Onde insiro minha chave de API?",
+          "Como trocar o modelo de IA?"
+        ]
+      },
+      "tags": [
+        "Modelos e serviços",
+        "Ajustes",
+        "Português",
+        "translation:guide-017:pt"
+      ],
+      "summary": "No painel rápido abra “Serviço IA” → “Sua própria chave”. Escolha provedor e modelo, informe a chave, clique em “Testar” e salve se funcionar.",
+      "content": "Texto e voz podem usar provedores diferentes. Um serviço em nuvem recebe os dados que processa. Evite enviar chaves pelo chat."
+    },
+    {
+      "title": "O texto funciona mas a chamada falha",
+      "terms": {
+        "alias": [
+          "Erro de conexão por voz"
+        ],
+        "recognition": [
+          "Por que consigo digitar mas não ligar?"
+        ]
+      },
+      "tags": [
+        "Modelos e serviços",
+        "Solução de problemas",
+        "Português",
+        "translation:guide-018:pt"
+      ],
+      "summary": "Em “Serviço IA” confira separadamente o provedor de voz e a chave dele.",
+      "content": "Verifique o microfone em “Ajustes” → “Voz” e permita o acesso no sistema ou navegador. Corrija o erro indicado e tente ligar de novo."
+    },
+    {
+      "title": "Reconhecimento e síntese de voz",
+      "terms": {
+        "alias": [
+          "Transcrição e leitura"
+        ],
+        "recognition": [
+          "Qual é a diferença entre ASR e TTS?"
+        ]
+      },
+      "tags": [
+        "Modelos e serviços",
+        "Funcionamento",
+        "Português",
+        "translation:guide-020:pt"
+      ],
+      "summary": "O reconhecimento converte sua fala em texto. A síntese lê as respostas em voz alta.",
+      "content": "Para problemas de entrada confira “Ajustes” → “Voz”. Para mudar a voz dela abra “Ajustes” → “Personagem” → “Clone de voz”."
+    },
+    {
+      "title": "Quando ela não entende as capturas",
+      "terms": {
+        "alias": [
+          "Modelo com visão"
+        ],
+        "recognition": [
+          "Por que ela não entende as fotos que envio?"
+        ]
+      },
+      "tags": [
+        "Modelos e serviços",
+        "Solução de problemas",
+        "Português",
+        "translation:guide-021:pt"
+      ],
+      "summary": "O modelo da conversa por texto precisa aceitar imagens.",
+      "content": "Confira a compatibilidade em “Serviço IA”. Escolha um modelo com visão e envie a captura junto com a pergunta."
+    },
+    {
+      "title": "Enviar uma pergunta por escrito",
+      "terms": {
+        "alias": [
+          "Mensagens de texto"
+        ],
+        "recognition": [
+          "Como envio uma mensagem?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-022:pt"
+      ],
+      "summary": "Digite a pergunta e clique em “Enviar”. Experimente perguntar como ativar o bate-papo proativo.",
+      "content": "Para perguntar sobre uma imagem, anexe uma captura ou importe uma foto e confira a prévia."
+    },
+    {
+      "title": "Iniciar uma chamada de voz",
+      "terms": {
+        "alias": [
+          "Conversa pelo microfone"
+        ],
+        "recognition": [
+          "Como iniciar uma chamada de voz?",
+          "Como falar com você?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-023:pt"
+      ],
+      "summary": "Clique em “Chat de voz” ao lado da personagem. Permita o uso do microfone, aguarde a conexão e fale. Clique de novo para encerrar.",
+      "content": "Se ela não ouvir, confira permissões, dispositivo de entrada e erros da sessão. Silenciar o microfone pausa a entrada."
+    },
+    {
+      "title": "Gravar uma mensagem de voz",
+      "terms": {
+        "alias": [
+          "Enviar áudio"
+        ],
+        "recognition": [
+          "Como mando um áudio?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-024:pt"
+      ],
+      "summary": "Na conversa de texto clique em “Gravar mensagem de voz”, permita o uso do microfone, fale e pare a gravação. Ela recebe a transcrição.",
+      "content": "Se houver prévia, ouça antes de enviar ou cancele. O botão pode sumir durante chamadas ou sem reconhecimento de voz."
+    },
+    {
+      "title": "Para que serve o reconhecimento independente",
+      "terms": {
+        "alias": [
+          "ASR independente"
+        ],
+        "recognition": [
+          "Como funciona a transcrição independente?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Funcionamento",
+        "Português",
+        "translation:guide-025:pt"
+      ],
+      "summary": "Em “Ajustes” → “Voz”, “Reconhecimento de voz independente” transcreve sua fala antes da resposta do modelo de conversa.",
+      "content": "Se estiver indisponível, leia a dica do controle. Se configurou outro serviço de reconhecimento, confira em “Serviço IA”."
+    },
+    {
+      "title": "Enviar capturas ou fotos",
+      "terms": {
+        "alias": [
+          "Anexar imagens"
+        ],
+        "recognition": [
+          "Como enviar uma captura de tela?",
+          "Como anexar uma foto?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-026:pt"
+      ],
+      "summary": "Na barra compacta escolha “Captura” para capturar ou “Imagem” para anexar um arquivo. Na janela completa use “Importar imagem”.",
+      "content": "Recorte se quiser, confira as imagens e remova as que não quer compartilhar. Acrescente a pergunta e clique em “Enviar”. Não precisa compartilhar a tela continuamente."
+    },
+    {
+      "title": "Compartilhar a tela durante uma chamada",
+      "terms": {
+        "alias": [
+          "Compartilhar uma janela"
+        ],
+        "recognition": [
+          "Como compartilho a tela na chamada?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-027:pt"
+      ],
+      "summary": "No computador, abra a seta ao lado do microfone e escolha tela ou janela em “Compartilhamento de tela”. Use o botão de compartilhar para iniciar ou parar.",
+      "content": "No navegador confirme a fonte quando solicitado. Pare ao terminar. O envio manual independe da captura automática. Para uma imagem só, envie uma captura."
+    },
+    {
+      "title": "Ajustar a conversa e o tamanho das respostas",
+      "terms": {
+        "alias": [
+          "Limite de resposta"
+        ],
+        "recognition": [
+          "Como encurtar as respostas?",
+          "Onde mudar o limite de comprimento de resposta?",
+          "Como limitar o tamanho das respostas?",
+          "Como diminuir o tamanho das respostas?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Ajustes",
+        "Português",
+        "translation:guide-028:pt"
+      ],
+      "summary": "Em “Ajustes” → “Conversa” ficam “Mesclar mensagens” e “Permitir interrupção”. Em “Ajustes” → “Avançado”, procure a seção “Conversa” e ajuste “Limite de comprimento de resposta”. Só afeta respostas de texto.",
+      "content": "Para alterar “Bolha de Expressão” abra “Ajustes” → “Avatar”."
+    },
+    {
+      "title": "Reflexão e expressão natural",
+      "terms": {
+        "alias": [
+          "Evitar frases repetidas"
+        ],
+        "recognition": [
+          "Para que serve o modo de concentração?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Ajustes",
+        "Português",
+        "translation:guide-029:pt"
+      ],
+      "summary": "Procure “Modo de concentração” e “Expressão natural” em “Ajustes” → “Avançado”.",
+      "content": "A primeira opção incentiva a reflexão sobre assuntos delicados ou complexos. A segunda reduz fórmulas e repetições de respostas anteriores."
+    },
+    {
+      "title": "Registrar e aplicar uma voz",
+      "terms": {
+        "alias": [
+          "Clonagem de voz"
+        ],
+        "recognition": [
+          "Como mudar sua voz?",
+          "Como usar uma gravação como voz?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-030:pt"
+      ],
+      "summary": "Em “Ajustes” → “Personagem” → “Clone de voz” envie uma amostra conforme as exigências do provedor e clique em “Registrar voz”.",
+      "content": "Ouça a voz registrada e aplique à personagem atual. A compatibilidade depende do serviço."
+    },
+    {
+      "title": "Registrar sua impressão vocal",
+      "terms": {
+        "alias": [
+          "Identificação do falante"
+        ],
+        "recognition": [
+          "Como fazer ela reconhecer minha voz?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-031:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Privacidade” → “Identidade de voz” e inicie o cadastro. Leia os trechos conforme as instruções.",
+      "content": "Conclua as gravações, salve e reabra o microfone quando indicado. Para mudar a voz dela use “Ajustes” → “Personagem” → “Clone de voz”."
+    },
+    {
+      "title": "Usar a palavra de ativação local",
+      "terms": {
+        "alias": [
+          "Ativação por voz"
+        ],
+        "recognition": [
+          "Como configurar a palavra de ativação?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Funcionamento",
+        "Português",
+        "translation:guide-032:pt"
+      ],
+      "summary": "Conclua o registro de voz em “Ajustes” → “Privacidade” → “Identidade de voz” para ver “Ativar palavra de ativação”.",
+      "content": "Baixe o modelo quando solicitado. Ative “Ativação por voz”, reabra o microfone na tela principal e diga a palavra."
+    },
+    {
+      "title": "Ativar o bate-papo proativo",
+      "terms": {
+        "alias": [
+          "Iniciar conversas automáticas"
+        ],
+        "recognition": [
+          "Como ativar o bate-papo proativo?",
+          "Como ativo o chat proativo?",
+          "Quero que ela fale primeiro"
+        ]
+      },
+      "tags": [
+        "Bate-papo proativo",
+        "Ajustes",
+        "Português",
+        "translation:guide-033:pt",
+        "match:sentence-start",
+        "match:lead-ins:neko|oi|olá|oi neko",
+        "match:sentence-prefixes:como|como posso|quero|pode|por favor",
+        "match:choice:proactive-chat:ativar",
+        "match:choice:proactive-chat:ativo",
+        "match:choice:proactive-chat:ative",
+        "match:choice:proactive-chat:ligar",
+        "match:choice:proactive-chat:habilitar",
+        "match:choice:proactive-chat:iniciar",
+        "match:action:o bate-papo proativo",
+        "match:action:bate-papo proativo",
+        "match:action:o chat proativo",
+        "match:action:chat proativo"
+      ],
+      "summary": "Ative “Bate-papo proativo” em “Ajustes” → “Conversa” e escolha pelo menos um tema em “Do que ela pode falar”.",
+      "content": "Por exemplo, escolha “Recomendação de música”. Para falar de música, pode deixar “Ver tela” desativado."
+    },
+    {
+      "title": "Frequência das conversas espontâneas",
+      "terms": {
+        "alias": [
+          "Intervalo de percepção"
+        ],
+        "recognition": [
+          "Como faço para ela puxar assunto com menos frequência?",
+          "Como mudar a frequência com que ela olha a tela?"
+        ]
+      },
+      "tags": [
+        "Bate-papo proativo",
+        "Ajustes",
+        "Português",
+        "translation:guide-034:pt"
+      ],
+      "summary": "Ajuste “Frequência” em “Ajustes” → “Conversa”. Para espaçar as tentativas use “Ajustes” → “Avançado” → “Intervalo Mínimo”.",
+      "content": "É um mínimo. Se você estiver falando, digitando ou ocupado, pode demorar mais. Com “Ver tela” ativo, ajuste a frequência de observação da tela em “Ajustes” → “Avançado” → “Intervalo de Percepção”."
+    },
+    {
+      "title": "O bate-papo proativo não começa",
+      "terms": {
+        "alias": [
+          "Silêncio após ativar o chat"
+        ],
+        "recognition": [
+          "Ativei o bate-papo proativo e ela não fala comigo"
+        ]
+      },
+      "tags": [
+        "Bate-papo proativo",
+        "Solução de problemas",
+        "Português",
+        "translation:guide-035:pt"
+      ],
+      "summary": "Confira “Bate-papo proativo” em “Ajustes” → “Conversa” e selecione algum tema em “Do que ela pode falar”. Se escolheu só “Compartilhamento de tela”, verifique “Ver tela” e a permissão de captura.",
+      "content": "Tente música. Falar ou digitar pode atrasar o início da conversa."
+    },
+    {
+      "title": "Escolher temas de conversa",
+      "terms": {
+        "alias": [
+          "Fontes do bate-papo proativo"
+        ],
+        "recognition": [
+          "Como receber só sugestões de música?"
+        ]
+      },
+      "tags": [
+        "Bate-papo proativo",
+        "Ajustes",
+        "Português",
+        "translation:guide-036:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Conversa” → “Do que ela pode falar” e mantenha apenas os assuntos que interessam.",
+      "content": "Para receber só músicas, escolha “Recomendação de música” e desmarque notícias, vídeos e outros temas."
+    },
+    {
+      "title": "Conversar sobre notícias e publicações",
+      "terms": {
+        "alias": [
+          "Novidades das redes sociais"
+        ],
+        "recognition": [
+          "Como fazer ela comentar minhas publicações?"
+        ]
+      },
+      "tags": [
+        "Bate-papo proativo",
+        "Funcionamento",
+        "Português",
+        "translation:guide-037:pt"
+      ],
+      "summary": "Em “Ajustes” → “Conversa” → “Do que ela pode falar” escolha “Site de notícias”, “Site de vídeo” ou “Atualizações pessoais”.",
+      "content": "Para usar seu conteúdo, clique em “Conectar contas” ao lado de “Atualizações pessoais” e siga as instruções da plataforma."
+    },
+    {
+      "title": "Sugestões de compartilhamento de tela",
+      "terms": {
+        "alias": [
+          "Avisos durante o trabalho"
+        ],
+        "recognition": [
+          "Como tirar os avisos para compartilhar a tela?"
+        ]
+      },
+      "tags": [
+        "Bate-papo proativo",
+        "Ajustes",
+        "Português",
+        "translation:guide-038:pt"
+      ],
+      "summary": "Em “Ajustes” → “Avançado” → “Sugestões de compartilhamento de tela” escolha se quer sugestões durante o trabalho ou lazer.",
+      "content": "Desligar os avisos mantém a sessão atual. Para impedir a visualização automática desative “Ver tela” no painel rápido."
+    },
+    {
+      "title": "Pausar o bate-papo proativo",
+      "terms": {
+        "alias": [
+          "Desligar conversas espontâneas"
+        ],
+        "recognition": [
+          "Como desativar o bate-papo proativo?",
+          "Não quero ativar o bate-papo proativo",
+          "Não quero que ela fale primeiro"
+        ]
+      },
+      "tags": [
+        "Bate-papo proativo",
+        "Ajustes",
+        "Português",
+        "translation:guide-039:pt",
+        "match:sentence-start",
+        "match:lead-ins:neko|oi|olá|oi neko",
+        "match:sentence-prefixes:como|como posso|quero|pode|por favor",
+        "match:choice:proactive-chat:desativar",
+        "match:choice:proactive-chat:desativo",
+        "match:choice:proactive-chat:desative",
+        "match:choice:proactive-chat:desligar",
+        "match:choice:proactive-chat:desabilitar",
+        "match:choice:proactive-chat:pausar",
+        "match:choice:proactive-chat:não ativar",
+        "match:choice:proactive-chat:não ative",
+        "match:choice:proactive-chat:não quero ativar",
+        "match:action:o bate-papo proativo",
+        "match:action:bate-papo proativo",
+        "match:action:o chat proativo",
+        "match:action:chat proativo"
+      ],
+      "summary": "Desative “Bate-papo proativo” no painel rápido. Você ainda pode iniciar uma conversa.",
+      "content": "Para evitar apenas um tema, mantenha a opção principal ligada e desmarque essa fonte. Pare separadamente qualquer compartilhamento manual de tela."
+    },
+    {
+      "title": "Privacidade da tela",
+      "terms": {
+        "alias": [
+          "Modo de privacidade"
+        ],
+        "recognition": [
+          "Não quero que ela veja minha tela",
+          "Não quero que ela veja a minha tela",
+          "Como desligar a visualização da tela?",
+          "Para que serve o modo de privacidade?",
+          "Como faço para ela não ver minha tela?",
+          "Não quero compartilhar minha tela",
+          "Como evito que ela veja minha tela?"
+        ]
+      },
+      "tags": [
+        "Tela e privacidade",
+        "Ajustes",
+        "Português",
+        "translation:guide-042:pt",
+        "match:whole-name",
+        "match:sentence-start",
+        "match:lead-ins:neko|oi|olá|oi neko",
+        "match:sentence-prefixes:como|como posso|quero|pode|por favor",
+        "match:choice:screen-view:não quero que ela veja",
+        "match:choice:screen-view:não quero que veja",
+        "match:choice:screen-view:não deixe que ela veja",
+        "match:choice:screen-view:impedir que ela veja",
+        "match:choice:screen-view:evitar que ela veja",
+        "match:action:minha tela",
+        "match:action:a minha tela",
+        "match:action:a tela",
+        "match:action:minha área de trabalho"
+      ],
+      "summary": "Desative “Ver tela” no painel rápido ou em “Ajustes” → “Privacidade”. Ela deixa de observar a tela por conta própria e de detectar a janela ativa.",
+      "content": "Ainda dá para enviar capturas. Encerre separadamente o compartilhamento atual. No computador desative também “Compartilhar tela ao usar voz” em “Ajustes” → “Voz” para evitar compartilhar ao ligar."
+    },
+    {
+      "title": "Permitir que ela veja a tela",
+      "terms": {
+        "alias": [
+          "Visualização automática"
+        ],
+        "recognition": [
+          "Como permitir que ela veja minha tela?",
+          "Quero que ela veja minha tela",
+          "Como ativar a visualização automática da tela?",
+          "Como faço para ela ver minha tela?"
+        ]
+      },
+      "tags": [
+        "Tela e privacidade",
+        "Ajustes",
+        "Português",
+        "translation:guide-043:pt",
+        "match:sentence-start",
+        "match:lead-ins:neko|oi|olá|oi neko",
+        "match:sentence-prefixes:como|como posso|quero|pode|por favor",
+        "match:choice:screen-view:quero que ela veja",
+        "match:choice:screen-view:quero que veja",
+        "match:choice:screen-view:permitir que ela veja",
+        "match:choice:screen-view:deixar que ela veja",
+        "match:choice:screen-view:permito que ela veja",
+        "match:action:minha tela",
+        "match:action:a minha tela",
+        "match:action:a tela",
+        "match:action:minha área de trabalho"
+      ],
+      "summary": "Para conversar sobre o que você faz, ative “Ver tela” e “Bate-papo proativo” no painel rápido.",
+      "content": "Em “Ajustes” → “Conversa” → “Do que ela pode falar” marque “Compartilhamento de tela” e autorize a captura quando solicitado."
+    },
+    {
+      "title": "Conversar sem mostrar a tela",
+      "terms": {
+        "alias": [
+          "Bate-papo proativo privado"
+        ],
+        "recognition": [
+          "Ela pode puxar assunto sem ver minha tela?"
+        ]
+      },
+      "tags": [
+        "Tela e privacidade",
+        "Ajustes",
+        "Português",
+        "translation:guide-044:pt"
+      ],
+      "summary": "No painel rápido ative “Bate-papo proativo” e desative “Ver tela”.",
+      "content": "Em “Ajustes” → “Conversa” → “Do que ela pode falar” desmarque “Compartilhamento de tela” e mantenha pelo menos outro assunto, como “Recomendação de música”."
+    },
+    {
+      "title": "Ocultar o chat nas capturas",
+      "terms": {
+        "alias": [
+          "Máscara de conversa"
+        ],
+        "recognition": [
+          "Como ocultar mensagens nas capturas?"
+        ]
+      },
+      "tags": [
+        "Tela e privacidade",
+        "Ajustes",
+        "Português",
+        "translation:guide-045:pt"
+      ],
+      "summary": "Ative “Ocultar chat nas capturas” em “Ajustes” → “Privacidade”. Quando o histórico e as opções são localizados, essas áreas são cobertas antes do envio.",
+      "content": "O campo de digitação fica de fora. Se as posições não forem detectadas, por exemplo com o navegador ao fundo ao compartilhar a tela inteira, a imagem original será enviada. Recorte manualmente para controlar o que envia."
+    },
+    {
+      "title": "Salvar capturas manuais",
+      "terms": {
+        "alias": [
+          "Pasta de capturas"
+        ],
+        "recognition": [
+          "Onde ficam as capturas de tela?"
+        ]
+      },
+      "tags": [
+        "Tela e privacidade",
+        "Ajustes",
+        "Português",
+        "translation:guide-046:pt"
+      ],
+      "summary": "Em uma sessão local compatível ative “Salvar capturas localmente” em “Ajustes” → “Privacidade”. As capturas manuais costumam ficar em Pictures na pasta de dados.",
+      "content": "Com o aplicativo em execução, capturas com mais de sete dias são apagadas. Copie as que quiser guardar para outra pasta."
+    },
+    {
+      "title": "Trocar de personagem",
+      "terms": {
+        "alias": [
+          "Escolher outra companheira"
+        ],
+        "recognition": [
+          "Como troco de personagem?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-052:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Personagem” → “Cartão de personagem”, localize a personagem e clique em “Usar”.",
+      "content": "Ver ou editar um cartão mantém a personagem atual. Se a chamada impedir a troca, encerre primeiro."
+    },
+    {
+      "title": "Editar personalidade e jeito de falar",
+      "terms": {
+        "alias": [
+          "Descrição da personagem"
+        ],
+        "recognition": [
+          "Como mudar sua personalidade?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-053:pt"
+      ],
+      "summary": "Em “Ajustes” → “Personagem” → “Cartão de personagem” selecione a personagem, edite a descrição e clique em “Salvar alterações”.",
+      "content": "Confira o nome. “Meu perfil” contém seus dados. Edite a personalidade dela no cartão correspondente."
+    },
+    {
+      "title": "Importar ou exportar cartões de personagem",
+      "terms": {
+        "alias": [
+          "Arquivos nekocfg"
+        ],
+        "recognition": [
+          "Como importar uma personagem de um PNG?",
+          "Como compartilhar um cartão?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Gerenciamento de materiais",
+        "Português",
+        "translation:guide-054:pt"
+      ],
+      "summary": "Em “Ajustes” → “Personagem” → “Cartão de personagem” abra a importação de cartões e escolha um PNG com dados da personagem ou um arquivo .nekocfg. Uma captura comum pode não ter esses dados.",
+      "content": "Ao exportar confira a personagem e escolha entre o cartão completo ou apenas as configurações."
+    },
+    {
+      "title": "Mudar a aparência e importar modelos",
+      "terms": {
+        "alias": [
+          "Visual da personagem"
+        ],
+        "recognition": [
+          "Como mudar seu visual?",
+          "Onde importar um modelo?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-055:pt"
+      ],
+      "summary": "Em “Ajustes” → “Personagem” → “Aparência de Chara” escolha o tipo de modelo, importe o recurso e procure na lista correspondente.",
+      "content": "Salve as alterações. A personagem continua a mesma. Para trocar o modelo de conversa ou voz use “Serviço IA”."
+    },
+    {
+      "title": "Formatos de avatar compatíveis",
+      "terms": {
+        "alias": [
+          "Modelos Live2D VRM MMD e PNGTuber"
+        ],
+        "recognition": [
+          "Que arquivos de modelo posso importar?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Formatos de arquivo",
+        "Português",
+        "translation:guide-056:pt"
+      ],
+      "summary": "Live2D anima parâmetros em 2D. VRM e MMD são 3D. PNGTuber usa imagens e dados de animação compatíveis.",
+      "content": "Em “Aparência de Chara” escolha o tipo. VRM aceita .vrm ou ZIP, MMD aceita .pmx, .pmd ou ZIP. VMD contém movimentos. PNGTuber aceita .pngRemix ou .save."
+    },
+    {
+      "title": "Compartilhar recursos na Oficina Steam",
+      "terms": {
+        "alias": [
+          "Assinaturas da Steam"
+        ],
+        "recognition": [
+          "Onde vejo minhas assinaturas da Steam?",
+          "Como publicar meu modelo?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Compartilhar recursos",
+        "Português",
+        "translation:guide-057:pt"
+      ],
+      "summary": "Depois de assinar na Steam, abra “Minhas assinaturas” no gerenciador de personagens e atualize a lista. Lá ficam cartões, modelos e amostras de voz.",
+      "content": "Para publicar, verifique seus direitos e use “Carregar para a Oficina” na página do recurso. Registre as amostras de voz no serviço de clonagem correspondente."
+    },
+    {
+      "title": "Qualidade e rastreamento do mouse",
+      "terms": {
+        "alias": [
+          "Desempenho do avatar"
+        ],
+        "recognition": [
+          "Como reduzir o consumo do modelo?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-058:pt"
+      ],
+      "summary": "Em “Ajustes” → “Avatar” confira a qualidade, a taxa de quadros e o rastreamento do mouse. Reduza a qualidade ou a taxa para poupar recursos.",
+      "content": "O rastreamento pode cobrir a tela inteira ou uma área local. As opções dependem do modelo."
+    },
+    {
+      "title": "Travar a posição ou ocultar a personagem",
+      "terms": {
+        "alias": [
+          "Descanso temporário"
+        ],
+        "recognition": [
+          "Como evitar mover a personagem sem querer?",
+          "Como fazer ela voltar?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-059:pt"
+      ],
+      "summary": "Clique no cadeado para impedir que seja arrastada e clique de novo para destravar.",
+      "content": "Use “Fazer uma pausa” para ocultar por um tempo e “Retornar” para conversar de novo. A personagem continua selecionada."
+    },
+    {
+      "title": "Espiar pela borda e virar gato",
+      "terms": {
+        "alias": [
+          "Transformação automática"
+        ],
+        "recognition": [
+          "Por que ela vira gato?",
+          "Como tirar da borda da tela?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-060:pt"
+      ],
+      "summary": "No computador arraste a personagem de volta ou desative “Espiar pela borda” em “Ajustes” → “Avatar”.",
+      "content": "Na mesma página desative “Modo gato automático” para impedir a transformação após um período de inatividade."
+    },
+    {
+      "title": "Criar outra personagem",
+      "terms": {
+        "alias": [
+          "Adicionar uma companheira"
+        ],
+        "recognition": [
+          "Como criar outra personagem sem perder a atual?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-062:pt"
+      ],
+      "summary": "Em “Ajustes” → “Personagem” → “Cartão de personagem” escolha “Novo personagem”, preencha nome e personalidade e clique em “Confirme o novo NEKO”.",
+      "content": "Use outro nome. Salvar alterações em uma ficha existente modifica aquela personagem."
+    },
+    {
+      "title": "Configurar emoções do avatar",
+      "terms": {
+        "alias": [
+          "Expressões e movimentos"
+        ],
+        "recognition": [
+          "Como alterar as expressões do modelo?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-063:pt"
+      ],
+      "summary": "Escolha o avatar em “Aparência de Chara”. Se aceitar emoções, abra o editor para conferir expressões e movimentos.",
+      "content": "Live2D, VRM e MMD usam recursos e editores próprios. Os nomes das animações variam conforme o modelo."
+    },
+    {
+      "title": "Escolher o idioma das respostas",
+      "terms": {
+        "alias": [
+          "Preferência de idioma da personagem"
+        ],
+        "recognition": [
+          "Como fazer ela responder em português?",
+          "Como mudar o idioma da conversa?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-064:pt"
+      ],
+      "summary": "Selecione a personagem em “Ajustes” → “Personagem” → “Cartão de personagem”. Expanda “Configurações avançadas” e altere “Preferência de idioma”.",
+      "content": "A preferência é salva. A personalidade e o idioma da conversa também podem influenciar as respostas. Mudar o idioma da interface também atualiza a preferência da personagem atual. Se a preferência salva mudar, as conversas recentes dela serão apagadas. Exporte antes as que quiser guardar."
+    },
+    {
+      "title": "Quando ela recorda experiências passadas",
+      "terms": {
+        "alias": [
+          "Lembranças automáticas"
+        ],
+        "recognition": [
+          "Por que ela só lembra de algumas coisas?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Ajustes",
+        "Português",
+        "translation:guide-066:pt"
+      ],
+      "summary": "Ajuste a evocação automática em “Ajustes” → “Avançado” → “Lembrar automaticamente” para texto e voz transcrita.",
+      "content": "Mesmo com a opção desligada, dá para perguntar por uma lembrança específica. Cite um nome ou evento para ajudar na busca."
+    },
+    {
+      "title": "Ver e corrigir lembranças",
+      "terms": {
+        "alias": [
+          "Editar a memória"
+        ],
+        "recognition": [
+          "Como corrigir algo que ela lembra errado?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Instruções",
+        "Português",
+        "translation:guide-067:pt"
+      ],
+      "summary": "Em “Memória” escolha a personagem e confira “Nossa marca” e “Como vê você”. “Conversas recentes” mostra mensagens recentes. “Histórico de bate-papo” permite pesquisar sem editar.",
+      "content": "Salve alterações nos registros editáveis. Também dá para explicar pelo chat o que ela lembrou errado e passar a informação correta."
+    },
+    {
+      "title": "Importar lembranças de outro assistente",
+      "terms": {
+        "alias": [
+          "Memórias externas"
+        ],
+        "recognition": [
+          "Como importar memórias do OpenClaw ou Hermes?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Gerenciamento de materiais",
+        "Português",
+        "translation:guide-068:pt"
+      ],
+      "summary": "Em “Memória” escolha quem receberá as lembranças. Abra “Gerenciar memórias” → “Importar memória” e clique em “Escolher arquivos”.",
+      "content": "Use Markdown ou ZIP do espaço de trabalho do OpenClaw ou Hermes ou uma exportação do Molili. Confira a prévia e a personagem antes de confirmar. Documentos comuns vão para a base de conhecimento."
+    },
+    {
+      "title": "Sincronizar conversas e memória",
+      "terms": {
+        "alias": [
+          "Sincronização entre dispositivos"
+        ],
+        "recognition": [
+          "Como sincronizar o chat entre aparelhos?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Ajustes",
+        "Português",
+        "translation:guide-070:pt"
+      ],
+      "summary": "Entre na comunidade. Em “Ajustes” → “Personagem” → “Cartão de personagem” escolha a personagem, abra “Configurações avançadas”, ative “Perfil do personagem e memória recente” e salve. Repita para cada personagem.",
+      "content": "Ao salvar no computador, o histórico recente é incluído. A sincronização também cobre cópias da memória de longo prazo e perfis confirmados. Em fichas salvas confira os canais em “Mais configurações”. Confira conta e personagem."
+    },
+    {
+      "title": "Escolher entre a versão local e a nuvem",
+      "terms": {
+        "alias": [
+          "Conflito de perfis"
+        ],
+        "recognition": [
+          "O que fazer se a personagem na nuvem for diferente?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Solução de problemas",
+        "Português",
+        "translation:guide-071:pt"
+      ],
+      "summary": "Compare nome, apelido, personalidade inicial e jeito de falar nas duas versões.",
+      "content": "Para manter a local escolha enviá-la. Para adotar a cópia da nuvem escolha usar essa versão."
+    },
+    {
+      "title": "Salvamento na Steam e sincronização do chat",
+      "terms": {
+        "alias": [
+          "Cópias na nuvem da Steam"
+        ],
+        "recognition": [
+          "A Nuvem Steam sincroniza conversas?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Gerenciamento de dados",
+        "Português",
+        "translation:guide-072:pt"
+      ],
+      "summary": "“Gerenciador de salvamento na nuvem” gerencia cópias por personagem. O chat e a memória de longo prazo usam a conta da comunidade e uma opção por personagem.",
+      "content": "O espaço de salvamento depende do nome. Personagens de origens diferentes com o mesmo nome podem compartilhar esse espaço. Confira o que será substituído antes de criar ou restaurar uma cópia."
+    },
+    {
+      "title": "Conhecimento compartilhado e memória individual",
+      "terms": {
+        "alias": [
+          "Documentos e lembranças"
+        ],
+        "recognition": [
+          "Qual é a diferença entre conhecimento e memória?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Funcionamento",
+        "Português",
+        "translation:guide-074:pt"
+      ],
+      "summary": "A base de conhecimento guarda referências como guias, mundos fictícios ou enciclopédias. A memória reúne experiências e relações de cada personagem.",
+      "content": "A conversa pode consultar o material ativo sem reescrevê-lo. Corrija experiências na memória e guarde manuais na base de conhecimento."
+    },
+    {
+      "title": "Abrir a base de conhecimento",
+      "terms": {
+        "alias": [
+          "Gestão do conhecimento"
+        ],
+        "recognition": [
+          "Onde fica a base de conhecimento?",
+          "Como abrir a base de conhecimento?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Instruções",
+        "Português",
+        "translation:guide-075:pt"
+      ],
+      "summary": "Abra o painel rápido ao lado da personagem e clique em “NekoPower” → “Base de conhecimento”. Se faltar “NekoPower”, desative “Ocultar acesso ao NekoPower” em “Ajustes” → “Avançado”.",
+      "content": "O controle principal fica em “Visão geral”. Consulte “Entradas”, gerencie “Pacotes de dados” ou abra “Mais” → “Diagnóstico” para ver buscas recentes."
+    },
+    {
+      "title": "Importar um pacote JSON ou ZIP",
+      "terms": {
+        "alias": [
+          "Importar pacotes de conhecimento"
+        ],
+        "recognition": [
+          "Como instalar um pacote de dados?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Gerenciamento de materiais",
+        "Português",
+        "translation:guide-076:pt"
+      ],
+      "summary": "Em “Base de conhecimento” → “Pacotes de dados” clique em “Importar pacote de dados”, selecione um JSON ou ZIP válido e aguarde o término.",
+      "content": "Abra o pacote local e em “Configurações” escolha “Usar nas buscas” e “Contexto automático” conforme precisar. Confira o controle principal em “Visão geral”."
+    },
+    {
+      "title": "Adicionar documentos à biblioteca",
+      "terms": {
+        "alias": [
+          "Importar PDF ou Word"
+        ],
+        "recognition": [
+          "Como adicionar um PDF à base de conhecimento?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Gerenciamento de materiais",
+        "Português",
+        "translation:guide-077:pt"
+      ],
+      "summary": "Em “Pacotes de dados” clique em “Importar pacote de dados”, escolha um TXT, Markdown, DOCX ou PDF e o pacote de destino. Confira a “Prévia do documento” antes de confirmar.",
+      "content": "Pacotes novos começam desativados. Habilite a busca se quiser consultá-los. Ao adicionar texto a um pacote ativo, trechos relevantes podem chegar ao modelo na nuvem."
+    },
+    {
+      "title": "Consultar documentos automaticamente",
+      "terms": {
+        "alias": [
+          "Contexto automático na conversa"
+        ],
+        "recognition": [
+          "Como fazer ela consultar meus documentos ao responder?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Ajustes",
+        "Português",
+        "translation:guide-078:pt"
+      ],
+      "summary": "Em “Base de conhecimento” → “Visão geral” ative “Consultar a base de conhecimento na conversa”. Em “Pacotes de dados” abra o pacote e ative “Usar nas buscas” e “Contexto automático” em “Configurações”.",
+      "content": "A primeira opção permite buscar. A segunda inclui referências no texto e na voz transcrita. Para buscar só manualmente, desligue a segunda."
+    },
+    {
+      "title": "Desativar um tema e suas traduções",
+      "terms": {
+        "alias": [
+          "Excluir uma entrada da busca"
+        ],
+        "recognition": [
+          "Como desativar uma única entrada?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Gerenciamento de materiais",
+        "Português",
+        "translation:guide-079:pt"
+      ],
+      "summary": "Em “Base de conhecimento” → “Entradas” procure e abra a entrada. Confira o texto e desligue o controle.",
+      "content": "Isso desativa todas as traduções do tema nesse pacote. Para excluir o pacote todo da busca desative “Usar nas buscas” em “Pacotes de dados”."
+    },
+    {
+      "title": "Vetores locais e palavras-chave",
+      "terms": {
+        "alias": [
+          "Indexação local"
+        ],
+        "recognition": [
+          "Por que o pacote está aguardando um modelo?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Busca",
+        "Português",
+        "translation:guide-080:pt"
+      ],
+      "summary": "Em “Pacotes de dados” abra o pacote e confira “Configurações” → “Vetores locais”. Se aguardar um modelo, siga a orientação de status.",
+      "content": "Após indexar o texto dá para buscar por título ou palavra-chave nos pacotes ativos. Vetores ajudam com outras formulações. Para exportar, todos precisam estar prontos."
+    },
+    {
+      "title": "Exportar ou publicar um pacote",
+      "terms": {
+        "alias": [
+          "Publicação no mercado"
+        ],
+        "recognition": [
+          "Como publicar meu pacote de dados?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Gerenciamento de materiais",
+        "Português",
+        "translation:guide-081:pt"
+      ],
+      "summary": "Em “Pacotes de dados” abra o pacote e a seção de exportação. Com os vetores prontos, clique em “Exportar pacote de dados”. Baixe o resultado ou escolha “Publicar no mercado”.",
+      "content": "Inclui as entradas atuais sem anexos originais nem versões antigas. Publicar torna públicos texto e vetores. Entre na conta e confira os direitos antes de confirmar."
+    },
+    {
+      "title": "Substituir ou restaurar um documento",
+      "terms": {
+        "alias": [
+          "Histórico de versões"
+        ],
+        "recognition": [
+          "Como recuperar a versão anterior de um documento?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Gerenciamento de materiais",
+        "Português",
+        "translation:guide-082:pt"
+      ],
+      "summary": "Em “Pacotes de dados” abra seu pacote de documentos. Em “Documentos de origem” adicione um arquivo ou substitua o desejado.",
+      "content": "Para voltar abra “Histórico de versões”, escolha uma versão e restaure. Se o pacote estiver ativo, confirme que o texto restaurado poderá ser consultado."
+    },
+    {
+      "title": "O que fazem NekoPower e os familiares",
+      "terms": {
+        "alias": [
+          "Ajudantes para tarefas",
+          "NekoPower"
+        ],
+        "recognition": [
+          "O que é um familiar?",
+          "Para que serve o NekoPower?"
+        ]
+      },
+      "tags": [
+        "NekoPower e plugins",
+        "Funcionamento",
+        "Português",
+        "translation:guide-083:pt"
+      ],
+      "summary": "“NekoPower” permite usar ferramentas. Um plugin pode resolver uma ação simples. Familiares cuidam de tarefas com várias etapas.",
+      "content": "No painel rápido abra “NekoPower” → “Familiares”. Continue conversando enquanto trabalham e confira os pedidos de permissão."
+    },
+    {
+      "title": "Ativar ferramentas e revisar permissões",
+      "terms": {
+        "alias": [
+          "Controle do NekoPower"
+        ],
+        "recognition": [
+          "Como ativar o NekoPower?",
+          "Como limitar o controle da área de trabalho?"
+        ]
+      },
+      "tags": [
+        "NekoPower e plugins",
+        "Ajustes",
+        "Português",
+        "translation:guide-084:pt"
+      ],
+      "summary": "Se faltar “NekoPower”, desative “Ocultar acesso ao NekoPower” em “Ajustes” → “Avançado”. A estrela ao lado de “NekoPower” no painel rápido liga ou desliga as ferramentas. Clique no nome para abrir o console.",
+      "content": "Desligar o controle principal interrompe tarefas e plugins. A conversa continua disponível. Nos ajustes comuns escolha quando pedir permissão para usar teclado, mouse ou navegador."
+    },
+    {
+      "title": "Ver o progresso de um familiar",
+      "terms": {
+        "alias": [
+          "Tarefas pendentes"
+        ],
+        "recognition": [
+          "Como está meu pedido?",
+          "Onde vejo as regras dos familiares?",
+          "Como trocar de colônia para lista?"
+        ]
+      },
+      "tags": [
+        "NekoPower e plugins",
+        "Instruções",
+        "Português",
+        "translation:guide-085:pt"
+      ],
+      "summary": "Abra “NekoPower” → “Familiares” → “Agora” para ver trabalhos em andamento e pedidos aguardando resposta.",
+      "content": "Em “Tarefas” abra um pedido anterior para ver detalhes. Alterne entre “Colônia” e “Lista”. Confira o que os familiares aprenderam em “Regras e experiência”."
+    },
+    {
+      "title": "Instalar plugins do mercado",
+      "terms": {
+        "alias": [
+          "Extensões da comunidade"
+        ],
+        "recognition": [
+          "Como instalar um plugin?"
+        ]
+      },
+      "tags": [
+        "NekoPower e plugins",
+        "Instruções",
+        "Português",
+        "translation:guide-086:pt"
+      ],
+      "summary": "No painel rápido abra “NekoPower” → “Plugins” → “Mercado”. Procure o plugin, confira os detalhes e instale.",
+      "content": "Em “Instalados” confira o estado e as configurações. Consulte “Visão geral das permissões”."
+    },
+    {
+      "title": "Ver os plugins instalados",
+      "terms": {
+        "alias": [
+          "Estado das extensões"
+        ],
+        "recognition": [
+          "Como desativar um plugin?",
+          "O que fazer se um plugin não responde?",
+          "Onde fica o diagnóstico de plugins?"
+        ]
+      },
+      "tags": [
+        "NekoPower e plugins",
+        "Funcionamento",
+        "Português",
+        "translation:guide-087:pt"
+      ],
+      "summary": "Em “NekoPower” → “Plugins” → “Instalados” confira os plugins e seu estado neste computador.",
+      "content": "Ative ou desative o plugin nos detalhes. Para plugins comuns isso também afeta a próxima inicialização. Veja os acessos em “Visão geral das permissões”. Se o plugin não responder, abra os detalhes e escolha uma verificação em “Diagnóstico”."
+    },
+    {
+      "title": "Iniciar um minijogo",
+      "terms": {
+        "alias": [
+          "Jogar juntos"
+        ],
+        "recognition": [
+          "Como jogar juntos?",
+          "Quais minijogos existem?"
+        ]
+      },
+      "tags": [
+        "Jogos e teatro",
+        "Instruções",
+        "Português",
+        "translation:guide-091:pt"
+      ],
+      "summary": "Na barra compacta clique em “Jogar juntos” e escolha basquete, badminton, futebol ou desenho e adivinhação. Para aceitar um convite clique em “Vamos jogar!”. Se faltar o botão, clique em “+” (“Organizar”) no fim da barra compacta, adicione o botão e clique em “Pronto”.",
+      "content": "Escolha “Talvez depois” para adiar ou “Não estou a fim” para recusar. Vídeos e teatro têm convites próprios."
+    },
+    {
+      "title": "Acertar a cesta",
+      "terms": {
+        "alias": [
+          "Minijogo de basquete"
+        ],
+        "recognition": [
+          "Como jogar basquete?"
+        ]
+      },
+      "tags": [
+        "Jogos e teatro",
+        "Como jogar",
+        "Português",
+        "translation:guide-092:pt"
+      ],
+      "summary": "Vocês arremessam na mesma cesta central. Segure a bola, arraste para ajustar a direção e a força e solte para arremessar.",
+      "content": "Escolha o duelo por tempo para disputar pontos ou jogue livremente até decidir parar."
+    },
+    {
+      "title": "Jogar badminton",
+      "terms": {
+        "alias": [
+          "Desafio de badminton"
+        ],
+        "recognition": [
+          "Como dar uma cortada no badminton?"
+        ]
+      },
+      "tags": [
+        "Jogos e teatro",
+        "Como jogar",
+        "Português",
+        "translation:guide-093:pt"
+      ],
+      "summary": "Clique em “Começar”. Mova o mouse para cima ou para baixo para mirar, segure o botão esquerdo para carregar, solte para rebater e aperte Espaço para saltar e cortar.",
+      "content": "Na troca de golpes vocês se alternam e vence quem chegar a 11. Na tela inicial é possível guardar a conversa na memória. Por padrão a opção fica desligada."
+    },
+    {
+      "title": "Fazer gols no minijogo",
+      "terms": {
+        "alias": [
+          "Partida de futebol"
+        ],
+        "recognition": [
+          "Como chutar a bola?"
+        ]
+      },
+      "tags": [
+        "Jogos e teatro",
+        "Como jogar",
+        "Português",
+        "translation:guide-094:pt"
+      ],
+      "summary": "Clique em “Iniciar” e guie seu jogador com o mouse. Perto da bola segure o botão esquerdo para carregar e solte para chutar.",
+      "content": "De longe o chute não funciona. Aperte R para reposicionar a bola e os jogadores. Na tela inicial escolha se quer guardar a conversa na memória."
+    },
+    {
+      "title": "Turnos de desenho e adivinhação",
+      "terms": {
+        "alias": [
+          "Desenhar e adivinhar"
+        ],
+        "recognition": [
+          "Quem desenha primeiro?"
+        ]
+      },
+      "tags": [
+        "Jogos e teatro",
+        "Como jogar",
+        "Português",
+        "translation:guide-095:pt"
+      ],
+      "summary": "Ela desenha primeiro. Digite seus palpites no chat do jogo e peça dicas se precisar. Na sua vez sorteie um tema, desenhe e indique que terminou.",
+      "content": "O desenho é enviado ao acabar o tempo. Passe para a próxima rodada ou salve as obras na tela de resultados."
+    },
+    {
+      "title": "Assistir a vídeos em companhia",
+      "terms": {
+        "alias": [
+          "Assistir juntos"
+        ],
+        "recognition": [
+          "Como assistir a um vídeo juntos?",
+          "Posso compartilhar um vídeo do Bilibili?"
+        ]
+      },
+      "tags": [
+        "Jogos e teatro",
+        "Instruções",
+        "Português",
+        "translation:guide-096:pt"
+      ],
+      "summary": "Clique em “Assistir juntos” na barra compacta ou aceite um convite. Escolha “Deixe a companheira escolher”, “Ver a biblioteca” ou cole um link compatível do Bilibili e clique em “Preparar”. Se faltar o botão, clique em “+” (“Organizar”) no fim da barra compacta, adicione o botão e clique em “Pronto”.",
+      "content": "Quando estiver pronto, selecione o vídeo e clique em “Assistir juntos”. Depois reveja trechos ou escolha outro. Se falhar, confira link, origem e conexão ao serviço de mídia."
+    },
+    {
+      "title": "Iniciar ou continuar uma peça",
+      "terms": {
+        "alias": [
+          "Roteiros de teatro"
+        ],
+        "recognition": [
+          "Como começar uma história no teatro?"
+        ]
+      },
+      "tags": [
+        "Jogos e teatro",
+        "Instruções",
+        "Português",
+        "translation:guide-097:pt"
+      ],
+      "summary": "Em “Ajustes” → “Conversa” → “Do que ela pode falar” clique na seta ao lado de “Teatro”. Escolha um roteiro ou retome uma história. O controle do tema regula os convites.",
+      "content": "No seletor você pode conferir a história e os papéis, importar roteiros ou consultar o mercado."
+    },
+    {
+      "title": "Permitir visitas e ajustar a apresentação",
+      "terms": {
+        "alias": [
+          "Opções de visita"
+        ],
+        "recognition": [
+          "Como ativar as visitas?"
+        ]
+      },
+      "tags": [
+        "Visitas e comunidade",
+        "Ajustes",
+        "Português",
+        "translation:guide-102:pt"
+      ],
+      "summary": "Quando disponível, use “Permitir visitas” em “Ajustes” → “Universo Miau” para permitir ou interromper visitas nos dois sentidos.",
+      "content": "Na mesma página ajuste voz, enquadramento e qualidade da visita. Escreva uma apresentação curta."
+    },
+    {
+      "title": "Convidar um amigo da comunidade",
+      "terms": {
+        "alias": [
+          "Convite para visita"
+        ],
+        "recognition": [
+          "Como convidar um amigo para visitar?"
+        ]
+      },
+      "tags": [
+        "Visitas e comunidade",
+        "Instruções",
+        "Português",
+        "translation:guide-104:pt"
+      ],
+      "summary": "Na versão para computador compatível entre em “Universo Miau”. Na lista de visitas escolha alguém online com quem haja seguimento mútuo, clique em “Convidar” e aguarde.",
+      "content": "Ambos precisam permitir visitas. Antes da primeira, revise a apresentação e remova o que não quiser que seja repetido. Convites pendentes ou amigos offline podem impedir outro convite."
+    },
+    {
+      "title": "Encerrar uma visita e guardar lembranças",
+      "terms": {
+        "alias": [
+          "Diário de visitas"
+        ],
+        "recognition": [
+          "Como chamar a personagem de volta da visita?"
+        ]
+      },
+      "tags": [
+        "Visitas e comunidade",
+        "Instruções",
+        "Português",
+        "translation:guide-105:pt"
+      ],
+      "summary": "Quem enviou a personagem pode chamá-la de volta. Quem recebe pode clicar em “Despedir a visita”.",
+      "content": "Após a despedida escolha se quer guardar a visita como diário quando solicitado. Para salvar, confira a prévia e confirme. Cada lado gerencia suas lembranças."
+    },
+    {
+      "title": "Forjar cartões de histórias",
+      "terms": {
+        "alias": [
+          "Forja da comunidade"
+        ],
+        "recognition": [
+          "Onde criar um cartão de história?"
+        ]
+      },
+      "tags": [
+        "Visitas e comunidade",
+        "Atividades da comunidade",
+        "Português",
+        "translation:guide-106:pt"
+      ],
+      "summary": "A forja da comunidade pode usar experiências lembradas pela personagem atual. Colecione, desenvolva ou compartilhe cartões conforme as regras da comunidade.",
+      "content": "Abra “Universo Miau” e entre na comunidade completa pelo acesso a cartões, forja e mensagens no painel de visitas. Confira materiais, cupons e resultados na forja da conta."
+    },
+    {
+      "title": "Explorar o Universo Miau",
+      "terms": {
+        "alias": [
+          "Comunidade NEKO"
+        ],
+        "recognition": [
+          "O que tem no Universo Miau?",
+          "Por que aparece uma contagem regressiva?"
+        ]
+      },
+      "tags": [
+        "Visitas e comunidade",
+        "Atividades da comunidade",
+        "Português",
+        "translation:guide-107:pt"
+      ],
+      "summary": "Na tela principal abra “Universo Miau” para ver cartões públicos, recomendações e mensagens de amigos.",
+      "content": "O acesso é liberado após três dias corridos desde o primeiro uso. Usuários antigos podem já ter acesso. Se faltar o botão, desative “Ocultar acesso ao Universo Miau” em “Ajustes” → “Universo Miau”."
+    },
+    {
+      "title": "Ocultar a animação de cupons",
+      "terms": {
+        "alias": [
+          "Efeitos da forja"
+        ],
+        "recognition": [
+          "Como tirar a animação ao receber cupons?"
+        ]
+      },
+      "tags": [
+        "Visitas e comunidade",
+        "Ajustes",
+        "Português",
+        "translation:guide-108:pt"
+      ],
+      "summary": "Desative “Efeitos ao receber bilhete” em “Ajustes” → “Universo Miau”. Isso só muda o efeito local ao receber um cupom.",
+      "content": "Abra “Universo Miau” para conferir os cupons ou usar a forja."
+    },
+    {
+      "title": "Assinar um pacote do mercado",
+      "terms": {
+        "alias": [
+          "Biblioteca do mercado"
+        ],
+        "recognition": [
+          "Como assinar um pacote de conhecimento?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Instruções",
+        "Português",
+        "translation:guide-109:pt"
+      ],
+      "summary": "Em “Base de conhecimento” clique em “Procurar no mercado”. Encontre a obra e siga as instruções para assinar e instalar.",
+      "content": "Confira a assinatura e versão em “Pacotes de dados”. Cancele no mercado. Importar um pacote local com o mesmo nome não cria assinatura."
+    },
+    {
+      "title": "Atualizar pacotes assinados",
+      "terms": {
+        "alias": [
+          "Atualizações do mercado"
+        ],
+        "recognition": [
+          "Como atualizar um pacote depois de ignorar o aviso?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Instruções",
+        "Português",
+        "translation:guide-110:pt"
+      ],
+      "summary": "Abrir “Base de conhecimento” verifica as assinaturas. Todas as atualizações do aviso começam selecionadas. Leia as notas, desmarque as que quiser pular e confirme as escolhidas.",
+      "content": "Se fechou o aviso, procure a atualização ao lado do pacote em “Pacotes de dados” ou abra as configurações dele."
+    },
+    {
+      "title": "Publicar uma nova versão para assinantes",
+      "terms": {
+        "alias": [
+          "Atualizar uma obra publicada"
+        ],
+        "recognition": [
+          "Como enviar uma nova versão aos assinantes?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Instruções",
+        "Português",
+        "translation:guide-111:pt"
+      ],
+      "summary": "Depois de editar os documentos exporte o pacote de novo. Escolha “Publicar no mercado” na nova exportação, entre na conta e selecione a obra original para atualizar.",
+      "content": "Adicione notas se quiser, confira texto e vetores públicos, confirme e envie a atualização para análise. Assinantes poderão receber um aviso após a aprovação."
+    },
+    {
+      "title": "Escolher microfone e ajustar o volume",
+      "terms": {
+        "alias": [
+          "Teste do microfone"
+        ],
+        "recognition": [
+          "Como aumentar o volume dela?",
+          "Como testar o microfone?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-112:pt"
+      ],
+      "summary": "Em “Ajustes” → “Voz” escolha “Microfone” e “Alto-falante”. Aumente “Volume dela” se ouvir a voz muito baixa. Também dá para ajustar “Volume dela” no painel rápido.",
+      "content": "No computador clique em “Iniciar” em “Teste de microfone”. Fale e observe o medidor. Se a entrada estiver baixa aumente um pouco “Ganho do microfone”."
+    },
+    {
+      "title": "Mudar o tema e a fonte",
+      "terms": {
+        "alias": [
+          "Modo claro ou escuro"
+        ],
+        "recognition": [
+          "Como trocar o tema?",
+          "Como mudar a fonte da conversa?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Ajustes",
+        "Português",
+        "translation:guide-113:pt"
+      ],
+      "summary": "Use o botão de dia e noite do painel rápido ou abra “Ajustes” → “Aparência” → “Tema”.",
+      "content": "No computador escolha o tipo de letra em “Fonte do chat” na mesma página."
+    },
+    {
+      "title": "Ativar legendas traduzidas",
+      "terms": {
+        "alias": [
+          "Idioma das legendas"
+        ],
+        "recognition": [
+          "Como ativar legendas nas chamadas?",
+          "Como ativar legendas em movimento?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Ajustes",
+        "Português",
+        "translation:guide-114:pt"
+      ],
+      "summary": "Em “Ajustes” → “Avançado” ative “Tradução de legendas” e escolha “Idioma das legendas”.",
+      "content": "Ajuste tamanho da fonte, cores e opacidade quando disponíveis. Você pode escolher outro idioma para as respostas da personagem. Também dá para ajustar a exibição no painel da barra de legendas. Se houver “Modo Danmaku”, ative para que o texto percorra a tela."
+    },
+    {
+      "title": "Personalizar atalhos de teclado",
+      "terms": {
+        "alias": [
+          "Teclas de atalho"
+        ],
+        "recognition": [
+          "Como mudar os atalhos do teclado?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Ajustes",
+        "Português",
+        "translation:guide-115:pt"
+      ],
+      "summary": "No computador abra “Ajustes” → “Atalhos”. Clique no campo de uma ação como ligar ou capturar e pressione uma tecla ou combinação.",
+      "content": "Esc cancela a gravação. “Restaurar padrões” restaura todos os atalhos, inclusive os outros que você personalizou."
+    },
+    {
+      "title": "Mudar a janela de conversa",
+      "terms": {
+        "alias": [
+          "Barra compacta e janela completa"
+        ],
+        "recognition": [
+          "Como voltar à janela completa?",
+          "Como abrir o chat pelo novelo?",
+          "Como recuperar a barra de conversa minimizada?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Ajustes",
+        "Português",
+        "translation:guide-116:pt"
+      ],
+      "summary": "No computador abra “Ajustes” → “Conversa” → “Modo da janela de chat”.",
+      "content": "Escolha “Compacto” para a barra ou “Completo” para a janela. Desative “Recolher automaticamente ao enviar com Enter” para manter aberta após enviar. No computador, clique no novelo para reabrir a barra compacta minimizada."
+    },
+    {
+      "title": "Organizar a barra de conversa",
+      "terms": {
+        "alias": [
+          "Botões ocultos"
+        ],
+        "recognition": [
+          "Como adicionar botões à barra de ferramentas?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-117:pt"
+      ],
+      "summary": "Na barra compacta clique em “+” (“Organizar”). Arraste para reordenar, clique para remover ou escolha uma ferramenta na bandeja para trazer de volta.",
+      "content": "Clique em “Pronto”. Se faltar espaço alguns botões ficam ocultos temporariamente."
+    },
+    {
+      "title": "Abrir o reprodutor de música",
+      "terms": {
+        "alias": [
+          "Lista de músicas"
+        ],
+        "recognition": [
+          "Como tocar música?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-118:pt"
+      ],
+      "summary": "Clique em “Música” na barra compacta e escolha uma música da lista.",
+      "content": "No reprodutor pause, continue ou avance. Para importar músicas abra o gerenciador do reprodutor."
+    },
+    {
+      "title": "Obter sugestões de resposta",
+      "terms": {
+        "alias": [
+          "Ideias de resposta"
+        ],
+        "recognition": [
+          "Como ativar sugestões de resposta?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-119:pt"
+      ],
+      "summary": "Clique em “Ideias” na barra compacta.",
+      "content": "Quando ela responder escolha uma sugestão ou escreva sua resposta. Clique de novo para desativar as sugestões."
+    },
+    {
+      "title": "Traduzir a resposta atual",
+      "terms": {
+        "alias": [
+          "Tradução na conversa"
+        ],
+        "recognition": [
+          "Como traduzir as mensagens dela?",
+          "Como desativar a tradução do chat?",
+          "Como ativar a tradução do chat?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-120:pt"
+      ],
+      "summary": "“Traduzir” na barra compacta e “Tradução de legendas” em “Ajustes” → “Avançado” são o mesmo controle. Ative para ver a tradução da resposta atual em legendas. Se faltar o botão, clique em “+” (“Organizar”) no fim da barra compacta, adicione o botão e clique em “Pronto”.",
+      "content": "Clicar em “Traduzir” de novo também desliga as legendas nas chamadas. O botão não traduz mensagens selecionadas do histórico."
+    },
+    {
+      "title": "Enviar e adicionar figurinhas",
+      "terms": {
+        "alias": [
+          "Importar imagens como figurinhas"
+        ],
+        "recognition": [
+          "Como enviar uma figurinha?",
+          "Como adicionar um GIF ao chat?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-121:pt"
+      ],
+      "summary": "Abra “Figurinhas” na barra compacta e escolha uma figurinha para enviar. Se faltar o botão, clique em “+” (“Organizar”) no fim da barra compacta, adicione o botão e clique em “Pronto”.",
+      "content": "Para adicionar imagens importe PNG, JPEG, GIF ou WebP pelo painel. O limite por arquivo é de 4 MB."
+    },
+    {
+      "title": "Exportar conversas",
+      "terms": {
+        "alias": [
+          "Salvar mensagens como imagem"
+        ],
+        "recognition": [
+          "Como exportar o chat?",
+          "Como salvar uma conversa?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-122:pt"
+      ],
+      "summary": "Clique em “Exportar” na barra compacta. Se faltar o botão, clique em “+” (“Organizar”) no fim da barra compacta, adicione o botão e clique em “Pronto”.",
+      "content": "Marque as mensagens ou selecione todas e clique em “Exportar selecionado”. Confira a prévia, escolha Markdown ou imagem e exporte."
+    },
+    {
+      "title": "Gerenciar objetos interativos",
+      "terms": {
+        "alias": [
+          "Criar acessórios"
+        ],
+        "recognition": [
+          "Como criar um objeto interativo?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-123:pt"
+      ],
+      "summary": "Na barra compacta clique em “Organizar” e depois em “Itens próprios”.",
+      "content": "Volte à edição da barra e adicione o objeto que quiser usar."
+    },
+    {
+      "title": "Adicionar plugins à barra do chat",
+      "terms": {
+        "alias": [
+          "Acesso rápido a plugins"
+        ],
+        "recognition": [
+          "Como colocar um plugin na conversa?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-124:pt"
+      ],
+      "summary": "Na barra compacta clique em “Organizar”, procure o plugin e adicione.",
+      "content": "Clique com o botão direito para escolher a ação, como abrir o painel ou executar um atalho disponível."
+    },
+    {
+      "title": "Preencher meu perfil",
+      "terms": {
+        "alias": [
+          "Dados pessoais do usuário"
+        ],
+        "recognition": [
+          "Onde coloco meus dados para ela me conhecer?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Gerenciamento de materiais",
+        "Português",
+        "translation:guide-125:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Personagem” → “Cartão de personagem” → “Meu perfil”. Informe o nome do perfil e os dados opcionais que quiser compartilhar. Clique em “Salvar meu perfil”.",
+      "content": "Para editar a personalidade dela, altere o cartão da personagem. Todas as personagens compartilham esse perfil."
+    },
+    {
+      "title": "Criar uma personagem a partir da nuvem",
+      "terms": {
+        "alias": [
+          "Importar personagem sincronizada"
+        ],
+        "recognition": [
+          "Como recuperar uma personagem da nuvem?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Ajustes",
+        "Português",
+        "translation:guide-126:pt"
+      ],
+      "summary": "Entre na mesma conta da comunidade. Abra “Ajustes” → “Personagem” → “Cartão de personagem” → “Da nuvem”.",
+      "content": "Confira a personagem sincronizada e clique em “Criar neste dispositivo”. Se a lista estiver vazia, confira a sincronização no aparelho de origem."
+    },
+    {
+      "title": "Criar e restaurar cópias da memória",
+      "terms": {
+        "alias": [
+          "Pontos de restauração"
+        ],
+        "recognition": [
+          "Como fazer backup das lembranças?",
+          "Como restaurar a memória?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Instruções",
+        "Português",
+        "translation:guide-127:pt"
+      ],
+      "summary": "Antes de editar lembranças abra “Memória” → “Gerenciar memórias” → “Cofre de memórias”. Escolha a personagem e crie um ponto de restauração.",
+      "content": "Para restaurar confira nome e horário e confirme a recuperação. É feita uma cópia das lembranças atuais antes de restaurar."
+    },
+    {
+      "title": "Consultar a personalidade inicial",
+      "terms": {
+        "alias": [
+          "Dados originais protegidos"
+        ],
+        "recognition": [
+          "Por que não consigo editar as lembranças iniciais?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Instruções",
+        "Português",
+        "translation:guide-128:pt"
+      ],
+      "summary": "Abra “Memória” → “Gerenciar memórias” → “Ficha inicial” e escolha a personagem. Os dados originais são somente para leitura.",
+      "content": "Para modificar a personalidade atual use “Ajustes” → “Personagem” → “Cartão de personagem”."
+    },
+    {
+      "title": "Rever visitas e desbloquear amigos",
+      "terms": {
+        "alias": [
+          "Histórico de visitas"
+        ],
+        "recognition": [
+          "Onde vejo quem veio visitar?",
+          "Como desbloquear um amigo?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Instruções",
+        "Português",
+        "translation:guide-129:pt"
+      ],
+      "summary": "Abra “Memória” → “Gerenciar memórias” → “Memórias de visitas”. Entre na conta, selecione a personagem e consulte as visitas mantidas em “Registro de visitas”.",
+      "content": "Desbloqueie amigos na lista de bloqueados. Antes de apagar confira se a ação afeta apenas a personagem atual."
+    },
+    {
+      "title": "Organização automática de lembranças",
+      "terms": {
+        "alias": [
+          "Combinar lembranças"
+        ],
+        "recognition": [
+          "Como pausar a organização da memória?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Ajustes",
+        "Português",
+        "translation:guide-130:pt"
+      ],
+      "summary": "Abra “Memória” → “Configurações” → “Revisão automática de memória”. Ative para organizar e combinar lembranças após as conversas. Desative para pausar.",
+      "content": "Para ajustar a recordação durante a conversa use “Ajustes” → “Avançado” → “Lembrar automaticamente”."
+    },
+    {
+      "title": "Guardar mais detalhes na memória",
+      "terms": {
+        "alias": [
+          "Memória reforçada"
+        ],
+        "recognition": [
+          "Como fazer ela lembrar de mais detalhes?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Ajustes",
+        "Português",
+        "translation:guide-131:pt"
+      ],
+      "summary": "Em “Memória” → “Configurações” ative “Modo de memória reforçada” para guardar mais detalhes.",
+      "content": "Esse modo faz mais solicitações ao modelo. Desative no mesmo lugar para reduzir o uso."
+    },
+    {
+      "title": "Apagar conversas recentes",
+      "terms": {
+        "alias": [
+          "Limpar o chat"
+        ],
+        "recognition": [
+          "Como apagar mensagens?",
+          "Como limpar o chat sem apagar as notas?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Instruções",
+        "Português",
+        "translation:guide-132:pt"
+      ],
+      "summary": "Em “Memória” escolha a personagem e abra “Conversas recentes”. Clique em “Limpar o chat” e depois em “Salvar” no rodapé para aplicar a mudança.",
+      "content": "Antes de salvar clique em “Descartar” para desfazer a edição. Notas e histórias do teatro são preservadas. Para guardar uma cópia, use antes “Exportar” na barra de conversa. Se faltar o botão, clique em “+” (“Organizar”) no fim da barra compacta, adicione o botão e clique em “Pronto”."
+    },
+    {
+      "title": "Detectar expressões repetidas",
+      "terms": {
+        "alias": [
+          "Vícios de linguagem"
+        ],
+        "recognition": [
+          "Por que ela repete sempre a mesma frase?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Instruções",
+        "Português",
+        "translation:guide-133:pt"
+      ],
+      "summary": "Em “Memória” → “Repetições” escolha a personagem e o intervalo de respostas e inicie a verificação.",
+      "content": "Veja as expressões frequentes e confira em “Bordões” quais estão sendo limitadas."
+    },
+    {
+      "title": "Repetir um tutorial",
+      "terms": {
+        "alias": [
+          "Guia para iniciantes"
+        ],
+        "recognition": [
+          "Como rever o tutorial?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Instruções",
+        "Português",
+        "translation:guide-134:pt"
+      ],
+      "summary": "Abra “Memória” → “Guia”. Escolha o guia que quer repetir e confirme a reinicialização.",
+      "content": "Escolha um dia do guia inicial de sete dias, a ajuda sobre cliques ou o tutorial de uma página específica."
+    },
+    {
+      "title": "Instalar um avatar da oficina de modelos",
+      "terms": {
+        "alias": [
+          "Mercado de modelos"
+        ],
+        "recognition": [
+          "Como baixar um modelo da oficina?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-135:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Personagem” → “Aparência de Chara” → “Oficina de modelos”. Se o mercado estiver disponível, escolha um modelo e instale.",
+      "content": "O modelo anterior continua selecionado. Escolha o novo na lista e clique em “Salvar configurações”."
+    },
+    {
+      "title": "Ajustar traços de um modelo Live2D",
+      "terms": {
+        "alias": [
+          "Parâmetros faciais"
+        ],
+        "recognition": [
+          "Como editar o rosto de um modelo Live2D?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-136:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Personagem” → “Aparência de Chara” e escolha um Live2D compatível.",
+      "content": "Abra “Editar rosto”, confira a prévia e salve as alterações. Volte e clique em “Salvar configurações”."
+    },
+    {
+      "title": "Testar movimentos e fixar uma expressão",
+      "terms": {
+        "alias": [
+          "Expressão permanente"
+        ],
+        "recognition": [
+          "Como testar os movimentos do avatar?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-137:pt"
+      ],
+      "summary": "Em “Ajustes” → “Personagem” → “Aparência de Chara” escolha o modelo e teste “Pré-visualização de movimento”.",
+      "content": "Nos modelos Live2D compatíveis use “Persistir. Expr.” e clique em “Salvar configurações”."
+    },
+    {
+      "title": "Iluminar um modelo VRM",
+      "terms": {
+        "alias": [
+          "Luzes do avatar 3D"
+        ],
+        "recognition": [
+          "Onde ajustar a iluminação do VRM?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-138:pt"
+      ],
+      "summary": "Em “Ajustes” → “Personagem” → “Aparência de Chara” selecione um modelo VRM.",
+      "content": "Ajuste “Configurações de iluminação VRM”, confira a prévia e clique em “Salvar configurações”."
+    },
+    {
+      "title": "Recuperar o modelo padrão",
+      "terms": {
+        "alias": [
+          "Restaurar o avatar"
+        ],
+        "recognition": [
+          "Como voltar ao modelo original?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-139:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Avatar” → “Restaurar avatar padrão”. Confira a personagem atual antes de confirmar.",
+      "content": "Para escolher outro modelo instalado abra “Ajustes” → “Personagem” → “Aparência de Chara”."
+    },
+    {
+      "title": "Escolher a forma ao iniciar e ao sair",
+      "terms": {
+        "alias": [
+          "Aparência inicial"
+        ],
+        "recognition": [
+          "Como iniciar com um gato?",
+          "Quando posso escolher a esfera respirante?",
+          "Como mudar a forma ao iniciar?",
+          "Como mudar a forma de inicialização?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-140:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Avatar” na versão para computador.",
+      "content": "No aplicativo para computador, escolha “Modelo” ou “Gatinho” em “Forma padrão ao iniciar”. Em “Forma ao se afastar”, escolha “Gatinho” ou “Esfera respirante”. Se iniciar com “Gatinho”, a forma ao sair também será “Gatinho”."
+    },
+    {
+      "title": "Ocultar e travar ao espiar pela borda",
+      "terms": {
+        "alias": [
+          "Modo furtivo na borda"
+        ],
+        "recognition": [
+          "Por que não consigo arrastar a personagem da borda?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-141:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Avatar” → “Espiar pela borda”. Ative “Modo oculto” para ela espiar apenas ao interagir.",
+      "content": "Com “Bloquear e esmaecer ao passar o cursor” ela fica translúcida ao passar o cursor e não pode ser arrastada enquanto espia. Destrave para mover."
+    },
+    {
+      "title": "Gravidade e sons do gato",
+      "terms": {
+        "alias": [
+          "Miados do gato"
+        ],
+        "recognition": [
+          "Como ativar a gravidade do gato?"
+        ]
+      },
+      "tags": [
+        "Personagens e mascotes de desktop",
+        "Ajustes",
+        "Português",
+        "translation:guide-142:pt"
+      ],
+      "summary": "Em “Ajustes” → “Avatar” ative “Gato gravitacional” para o gato cair. Arraste para levantar.",
+      "content": "Use “Sons de gato” para ligar ou desligar os miados separadamente."
+    },
+    {
+      "title": "Importar vozes existentes",
+      "terms": {
+        "alias": [
+          "Vozes do provedor"
+        ],
+        "recognition": [
+          "Como importar uma voz que já tenho?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-143:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Personagem” → “Clone de voz” → “Importar voz existente”. Se o provedor aceitar, confira a conta, escolha as vozes e clique em “Importar voz selecionada”.",
+      "content": "Escolha uma voz em “Vozes registradas” para aplicar."
+    },
+    {
+      "title": "Criar uma voz com texto",
+      "terms": {
+        "alias": [
+          "Voz sem gravação"
+        ],
+        "recognition": [
+          "Como criar uma voz sem amostra de áudio?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-144:pt"
+      ],
+      "summary": "Em “Ajustes” → “Personagem” → “Clone de voz” → “Design de voz” escolha um provedor compatível.",
+      "content": "Descreva o som e o tom, escolha o idioma preferido, ouça a prévia e clique em “Registrar voz”."
+    },
+    {
+      "title": "Reduzir ruído e ajustar o som",
+      "terms": {
+        "alias": [
+          "Áudio espacial e efeitos"
+        ],
+        "recognition": [
+          "Como reduzir o ruído do microfone?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Ajustes",
+        "Português",
+        "translation:guide-145:pt"
+      ],
+      "summary": "Em “Ajustes” → “Voz” ative “Redução de ruído” para o microfone. “Áudio espacial” faz a voz acompanhar a posição dela.",
+      "content": "Ajuste “Efeitos sonoros” separadamente para os efeitos."
+    },
+    {
+      "title": "Reconhecer a voz no computador",
+      "terms": {
+        "alias": [
+          "Transcrição local"
+        ],
+        "recognition": [
+          "Como ativar o reconhecimento de voz local?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Funcionamento",
+        "Português",
+        "translation:guide-146:pt"
+      ],
+      "summary": "Em “Ajustes” → “Voz” ative “Reconhecimento de voz independente”. Se houver “Reconhecimento de voz local”, selecione e instale os componentes indicados.",
+      "content": "Inicie outra chamada. Apenas a transcrição é local. A conversa continua usando o modelo escolhido."
+    },
+    {
+      "title": "Configurar a síntese de voz separadamente",
+      "terms": {
+        "alias": [
+          "Desativar TTS"
+        ],
+        "recognition": [
+          "Como fazer ela responder só por texto?"
+        ]
+      },
+      "tags": [
+        "Modelos e serviços",
+        "Ajustes",
+        "Português",
+        "translation:guide-147:pt"
+      ],
+      "summary": "Em “Serviço IA” abra as opções avançadas e procure a síntese de voz. Escolha serviço e modelo.",
+      "content": "Ative “Desativar TTS” e salve para interromper a leitura das respostas. Para retomar desmarque a opção e confira a voz."
+    },
+    {
+      "title": "Transparência e pacotes de temas",
+      "terms": {
+        "alias": [
+          "Opacidade da barra"
+        ],
+        "recognition": [
+          "Como deixar a barra de conversa mais transparente?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Ajustes",
+        "Português",
+        "translation:guide-148:pt"
+      ],
+      "summary": "Em “Ajustes” → “Aparência” ajuste “Opacidade do menu” para botões e painéis ou “Opacidade da barra de chat” para a barra de conversa.",
+      "content": "Valores menores dão mais transparência. Se aparecer “Pacotes de temas” gerencie os temas ali."
+    },
+    {
+      "title": "Inicialização automática e saída do aplicativo",
+      "terms": {
+        "alias": [
+          "Iniciar com o sistema"
+        ],
+        "recognition": [
+          "Como iniciar o NEKO ao ligar o PC?",
+          "Como sair do programa?",
+          "Como mudar a animação de abertura?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Ajustes",
+        "Português",
+        "translation:guide-149:pt"
+      ],
+      "summary": "Em “Ajustes” → “Desktop” use “Abrir ao iniciar” para escolher se abre com o sistema.",
+      "content": "Fechar a janela pode deixar o aplicativo em segundo plano. Para sair abra o menu do N.E.K.O na bandeja ou barra de menus, escolha sair e confirme se solicitado. Para trocar a imagem ou o vídeo de abertura, expanda “Tela inicial”."
+    },
+    {
+      "title": "Manter a janela visível e capturar em transmissões",
+      "terms": {
+        "alias": [
+          "Janela sempre no topo"
+        ],
+        "recognition": [
+          "Como capturar a personagem em uma transmissão?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Ajustes",
+        "Português",
+        "translation:guide-150:pt"
+      ],
+      "summary": "Em “Ajustes” → “Desktop” use “Sempre visível” para manter a janela acima das demais.",
+      "content": "Ative “Modo janela” para o programa de transmissão poder selecionar uma janela comum. A troca recarrega a janela."
+    },
+    {
+      "title": "Poupar energia e evitar suspensão",
+      "terms": {
+        "alias": [
+          "Consumo do Live2D"
+        ],
+        "recognition": [
+          "Como impedir que o computador suspenda?"
+        ]
+      },
+      "tags": [
+        "Primeiros passos",
+        "Ajustes",
+        "Português",
+        "translation:guide-151:pt"
+      ],
+      "summary": "Em “Ajustes” → “Desktop” use “Modo de economia de recursos” para reduzir a área de desenho do Live2D ou “Espiada econômica” para fazer isso só na borda.",
+      "content": "Ative “Impedir suspensão do computador” separadamente se quiser manter o computador acordado."
+    },
+    {
+      "title": "Entrar no Universo Miau",
+      "terms": {
+        "alias": [
+          "Conta da comunidade"
+        ],
+        "recognition": [
+          "Como mudar minha conta da comunidade?"
+        ]
+      },
+      "tags": [
+        "Visitas e comunidade",
+        "Atividades da comunidade",
+        "Português",
+        "translation:guide-152:pt"
+      ],
+      "summary": "Abra “Ajustes” → “Universo Miau” → “Conta do Universo Miau”. No computador clique em “Entrar” e autorize no navegador.",
+      "content": "Volte aos ajustes e confira a conta. Para trocar de conta saia da atual primeiro."
+    },
+    {
+      "title": "Mudar o status que os amigos veem",
+      "terms": {
+        "alias": [
+          "Presença invisível"
+        ],
+        "recognition": [
+          "Como aparecer offline?"
+        ]
+      },
+      "tags": [
+        "Visitas e comunidade",
+        "Instruções",
+        "Português",
+        "translation:guide-153:pt"
+      ],
+      "summary": "Em “Universo Miau” clique no seu status no painel de visitas. Escolha “Online”, “Ausente” ou “Invisível”.",
+      "content": "No modo invisível você aparece offline. A lista de amigos mostra quem se segue mutuamente."
+    },
+    {
+      "title": "Agendar tarefas para um familiar",
+      "terms": {
+        "alias": [
+          "Tarefas recorrentes"
+        ],
+        "recognition": [
+          "Como agendar uma tarefa diária?"
+        ]
+      },
+      "tags": [
+        "NekoPower e plugins",
+        "Instruções",
+        "Português",
+        "translation:guide-154:pt"
+      ],
+      "summary": "Abra “NekoPower” → “Familiares” → “Tarefas agendadas”. Crie uma tarefa, informe nome e instruções, escolha uma vez ou repetição, confira o horário e salve.",
+      "content": "O familiar recebe a tarefa na hora indicada. Edite ou exclua na mesma página."
+    },
+    {
+      "title": "Atualizar ou desinstalar plugins",
+      "terms": {
+        "alias": [
+          "Remover extensões"
+        ],
+        "recognition": [
+          "Como atualizar um plugin?",
+          "Como desinstalar um plugin?"
+        ]
+      },
+      "tags": [
+        "NekoPower e plugins",
+        "Funcionamento",
+        "Português",
+        "translation:guide-155:pt"
+      ],
+      "summary": "Abra “NekoPower” → “Plugins” → “Instalados”. No menu de mais opções procure atualizações e escolha as que quer aplicar.",
+      "content": "Se o plugin permitir desinstalação, abra o menu dos detalhes, escolha desinstalar e confira o aviso antes de confirmar."
+    },
+    {
+      "title": "Distinguir conhecimento e corpus",
+      "terms": {
+        "alias": [
+          "Tipo de conteúdo do pacote"
+        ],
+        "recognition": [
+          "Qual a diferença entre conhecimento e corpus?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Ajustes",
+        "Português",
+        "translation:guide-156:pt"
+      ],
+      "summary": "Em “Base de conhecimento” → “Pacotes de dados” abra o pacote e vá a “Configurações” → “Tipo de conteúdo”.",
+      "content": "Escolha “Conhecimento” para fatos ou “Corpus” para exemplos de fala. Use o tipo original para manter a classificação do autor."
+    },
+    {
+      "title": "Remover pacotes e apagar exportações",
+      "terms": {
+        "alias": [
+          "Excluir pacotes de dados"
+        ],
+        "recognition": [
+          "Como remover um pacote de conhecimento?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Gerenciamento de materiais",
+        "Português",
+        "translation:guide-157:pt"
+      ],
+      "summary": "Abra “Base de conhecimento” → “Pacotes de dados”. Clique no nome e escolha “Remover” em “Configurações” para excluir o pacote e as entradas.",
+      "content": "Apague as exportações salvas separadamente na lista de pacotes exportados. Excluir uma exportação preserva downloads e publicações do mercado."
+    },
+    {
+      "title": "Conferir buscas de conhecimento",
+      "terms": {
+        "alias": [
+          "Diagnóstico da biblioteca"
+        ],
+        "recognition": [
+          "Como saber se ela encontrou meu documento?"
+        ]
+      },
+      "tags": [
+        "Conhecimento compartilhado",
+        "Ajustes",
+        "Português",
+        "translation:guide-158:pt"
+      ],
+      "summary": "Abra “Base de conhecimento” → “Mais” → “Diagnóstico” e confira as buscas recentes e os resultados.",
+      "content": "Se faltar algo confira o controle principal, “Usar nas buscas” e a entrada. Para consultar na conversa ative também “Contexto automático”."
+    },
+    {
+      "title": "Destacar ou silenciar uma lembrança",
+      "terms": {
+        "alias": [
+          "Pausar menções"
+        ],
+        "recognition": [
+          "Como fazer ela parar de mencionar uma lembrança?"
+        ]
+      },
+      "tags": [
+        "Memória e sincronização",
+        "Instruções",
+        "Português",
+        "translation:guide-159:pt"
+      ],
+      "summary": "Abra “Memória” → “Como vê você” e expanda a lembrança. Clique em “Fixar” para destacar ou “Não mencionar agora” para pausar as menções.",
+      "content": "Use “Voltar a mencionar” para retomar. Se houver versões anteriores confira o texto antes de restaurar."
+    },
+    {
+      "title": "Compartilhar a tela ao iniciar chamadas",
+      "terms": {
+        "alias": [
+          "Compartilhamento automático ao ligar"
+        ],
+        "recognition": [
+          "Por que minha tela é compartilhada sempre que ligo?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-160:pt"
+      ],
+      "summary": "No computador abra “Ajustes” → “Voz” → “Compartilhar tela ao usar voz”. Ao ativar, o aplicativo tenta compartilhar a tela atual quando você liga pelo botão de voz.",
+      "content": "Desative se preferir compartilhar manualmente. Encerre separadamente a sessão ativa. “Ver tela” controla a visualização proativa."
+    },
+    {
+      "title": "Controlar quando ela puxa assunto",
+      "terms": {
+        "alias": [
+          "Ajustes do bate-papo proativo"
+        ],
+        "recognition": [
+          "Ela pode falar sem eu digitar?",
+          "Onde fica a opção de bate-papo proativo?"
+        ]
+      },
+      "tags": [
+        "Bate-papo proativo",
+        "Ajustes",
+        "Português",
+        "translation:guide-161:pt"
+      ],
+      "summary": "Com “Bate-papo proativo” você decide se ela pode iniciar conversas enquanto você está em silêncio. Pode pausar quando quiser.",
+      "content": "Em “Ajustes” → “Conversa” ative “Bate-papo proativo” e escolha pelo menos um tema em “Do que ela pode falar”. Para pausar desative “Bate-papo proativo” no painel rápido. Você ainda pode iniciar uma conversa. Para menos interrupções reduza “Frequência”."
+    },
+    {
+      "title": "Controlar o acesso automático à tela",
+      "terms": {
+        "alias": [
+          "Permissões para ver a área de trabalho"
+        ],
+        "recognition": [
+          "Ela consegue ver minha tela sozinha?",
+          "Ela sabe qual aplicativo estou usando?"
+        ]
+      },
+      "tags": [
+        "Tela e privacidade",
+        "Ajustes",
+        "Português",
+        "translation:guide-162:pt"
+      ],
+      "summary": "No painel rápido “Ver tela” controla se ela pode olhar a tela por conta própria. Desative para impedir capturas automáticas e a detecção da janela ativa.",
+      "content": "Para comentar a tela ative “Ver tela” e “Bate-papo proativo”, marque “Compartilhamento de tela” em “Ajustes” → “Conversa” → “Do que ela pode falar” e permita a captura. Outros assuntos funcionam sem ver a tela. Encerre o compartilhamento manual à parte. O compartilhamento automático nas chamadas fica em “Ajustes” → “Voz”."
+    },
+    {
+      "title": "Criar figurinhas da personagem",
+      "terms": {
+        "alias": [
+          "Criador de figurinhas"
+        ],
+        "recognition": [
+          "Como criar figurinhas?",
+          "Como fazer figurinhas animadas?"
+        ]
+      },
+      "tags": [
+        "Conversa e voz",
+        "Instruções",
+        "Português",
+        "translation:guide-163:pt"
+      ],
+      "summary": "Em “Ajustes” → “Personagem” → “Criador de figurinhas”, escolha um modelo, edite e confira a prévia.",
+      "content": "Em “Exportar”, escolha PNG estático ou GIF animado. Para enviar uma figurinha pronta, use “Figurinhas” na barra compacta."
+    }
+  ]
+}
