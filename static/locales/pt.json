@@ -2073,6 +2073,7 @@
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
             "hopscotch": "Hopscotch",
+            "voight": "Voight",
             "vllm_omni": "vLLM-Omni",
             "gptsovits": "GPT-SoVITS"
         },
@@ -2165,6 +2166,7 @@
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
             "hopscotch": "Hopscotch",
+            "voight": "Voight",
             "vllm_omni": "vLLM-Omni"
         },
         "freeVersionNoApiKey": "Versão gratuita: sem chave de API",
