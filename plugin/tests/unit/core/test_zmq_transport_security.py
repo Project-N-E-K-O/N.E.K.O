@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import pickle
 import threading
 import time
@@ -13,6 +14,152 @@ from plugin.core import zmq_transport
 
 
 _PICKLE_EXECUTED = False
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_video_upload_stops_when_transport_closes_between_chunks(monkeypatch):
+    from plugin.sdk.shared.core.media import VIDEO_CHUNK
+
+    transport = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    transport._closed = False
+    transport.video_endpoint = "inproc://video"
+    transport._uplink_token = "secret"
+    sent = []
+
+    class Socket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def setsockopt(self, *_args):
+            pass
+
+        def connect(self, *_args):
+            pass
+
+        async def send(self, payload):
+            sent.append(payload)
+
+        async def recv(self):
+            transport._closed = True
+            return b"next"
+
+    class Context:
+        def socket(self, *_args):
+            return Socket()
+
+    monkeypatch.setattr(zmq.asyncio.Context, "instance", lambda: Context())
+    with pytest.raises(RuntimeError, match="closed during upload"):
+        await transport._send_video(b"x" * (VIDEO_CHUNK + 1), 1, "video/mp4")
+    assert len(sent) == 1
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_video_upload_interrupts_pending_reply_on_cross_thread_close(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    transport = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    transport._closed = False
+    transport._video_busy = threading.Lock()
+    transport._img_lock = threading.Lock()
+    transport._img_sock = None
+    transport.video_endpoint = "inproc://video"
+    transport._uplink_token = "secret"
+    waiting = asyncio.Event()
+
+    async def no_reply():
+        waiting.set()
+        await asyncio.Future()
+
+    context = MagicMock()
+    socket = context.socket.return_value.__enter__.return_value
+    socket.send = AsyncMock()
+    socket.recv = AsyncMock(side_effect=no_reply)
+    monkeypatch.setattr(zmq.asyncio.Context, "instance", lambda: context)
+    upload = asyncio.create_task(transport.send_video(b"x", timeout=120))
+    try:
+        await asyncio.wait_for(waiting.wait(), 2)
+        await asyncio.to_thread(transport.close)
+        with pytest.raises(RuntimeError, match="closed during upload"):
+            await asyncio.wait_for(upload, 2)
+        assert not transport._video_busy.locked()
+        assert transport._video_upload is None
+    finally:
+        upload.cancel()
+        await asyncio.gather(upload, return_exceptions=True)
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stop", "operation"), [
+    ("timeout", "size"), ("timeout", "rewind"), ("timeout", "read"),
+    ("cancel", "read"), ("close", "read"),
+])
+async def test_video_upload_drains_stream_io_before_return(monkeypatch, stop, operation):
+    from io import BytesIO
+    from unittest.mock import AsyncMock, MagicMock
+
+    transport = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    transport._closed = False
+    transport._video_busy = threading.Lock()
+    transport._img_lock = threading.Lock()
+    transport._img_sock = None
+    transport.video_endpoint = "inproc://video"
+    transport._uplink_token = "secret"
+    context = MagicMock()
+    socket = context.socket.return_value.__enter__.return_value
+    socket.send = AsyncMock()
+    monkeypatch.setattr(zmq.asyncio.Context, "instance", lambda: context)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    resume = threading.Event()
+    finished = threading.Event()
+
+    class SlowStream(BytesIO):
+        def block(self):
+            loop.call_soon_threadsafe(started.set)
+            assert resume.wait(5)
+
+        def seek(self, offset, whence=0):
+            if operation == ("size" if whence == 2 else "rewind"):
+                self.block()
+                finished.set()
+            return super().seek(offset, whence)
+
+        def read(self, count):
+            if operation == "read":
+                self.block()
+            chunk = super().read(count)
+            finished.set()
+            return chunk
+
+    stream = SlowStream(b"x")
+    timeout = 0.2 if stop == "timeout" else 120
+    upload = asyncio.create_task(transport.send_video(stream, timeout))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if stop == "cancel":
+            upload.cancel()
+        elif stop == "close":
+            transport.close()
+        async with asyncio.timeout(2):
+            while not upload.done() and not transport._video_upload.cancelling():
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
+        assert not upload.done()
+        assert transport._video_busy.locked()
+    finally:
+        resume.set()
+        outcome, = await asyncio.gather(upload, return_exceptions=True)
+    assert isinstance(outcome, {"timeout": TimeoutError, "cancel": asyncio.CancelledError, "close": RuntimeError}[stop])
+    assert finished.is_set()
+    assert not transport._video_busy.locked()
+    socket.send.assert_not_awaited()
+    stream.close()
 
 
 def _mark_pickle_executed() -> dict[str, object]:

@@ -596,6 +596,42 @@ async def test_plugin_image_fetch_stops_at_the_model_input_byte_limit(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mime", ["video/mp4", "video/webm"])
+async def test_chat_video_only(monkeypatch, mime) -> None:
+    from app import main_server
+    from main_routers.plugin_media_router import _video_response
+
+    manager = _manager()
+    monkeypatch.setattr("app.main_server.character_runtime._get_session_manager", lambda _: manager)
+    url = "/media/video/" + "a" * 64
+    await main_server._handle_agent_event({
+        "event_type": "proactive_message", "lanlan_name": "Test", "text": "",
+        "channel": "plugin:demo", "delivery_mode": "silent",
+        "ai_behavior": "blind", "visibility": ["chat"],
+        "parts": [{"type": "video", "url": u, "mime": mime}
+                  for u in (url, "https://example.org/file.mp4", url)],
+    })
+    manager.render_chat_blocks.assert_awaited_once()
+    assert manager.render_chat_blocks.await_args.args[0] == [{"type": "video", "url": url}]
+    async def fetch(offset, count):
+        return 4, b"1234"[offset:offset + count]
+
+    for header, expected in [("bytes=1-2", b"23"), ("bytes=-2", b"34"), (None, b"1234")]:
+        response = _video_response(4, header, fetch, mime)
+        assert response.headers["content-type"] == mime
+        assert b"".join([chunk async for chunk in response.body_iterator]) == expected
+    assert _video_response(4, "bytes=5-", fetch).status_code == 416
+    assert _video_response(4, "bytes=-0", fetch).status_code == 416
+    full = _video_response(4, "bytes=0-0,3-3", fetch, mime)
+    assert full.status_code == 200
+    assert b"".join([chunk async for chunk in full.body_iterator]) == b"1234"
+    for header in ("bytes=0-9223372036854775807", "bytes=-" + "9" * 5000):
+        response = _video_response(4, header, fetch, mime)
+        assert response.status_code == 206
+        assert response.headers["content-range"] == "bytes 0-3/4"
+
+
+@pytest.mark.asyncio
 async def test_chat_blind_plugin_image_is_forwarded_as_structured_blocks(monkeypatch) -> None:
     from app import main_server
 

@@ -901,7 +901,7 @@ export function init(): void {
     // The renderer understands exactly these, and the React message schema
     // validates against the same set — a block outside it is dropped by
     // validation and takes its whole message with it.
-    var STRUCTURED_BLOCK_TYPES = ['text', 'image', 'sticker', 'link', 'status', 'buttons', 'html_card', 'task_outcome'];
+    var STRUCTURED_BLOCK_TYPES = ['text', 'image', 'video', 'sticker', 'link', 'status', 'buttons', 'html_card', 'task_outcome'];
 
     var TASK_OUTCOME_STATUSES: Record<string, TaskOutcome['status']> = {
         completed: 'completed',
@@ -1089,6 +1089,12 @@ export function init(): void {
             var block = list[i];
             if (!block || typeof block !== 'object') continue;
             if (STRUCTURED_BLOCK_TYPES.indexOf(block.type) === -1) continue;
+            if (block.type === 'video') {
+                if (typeof block.url === 'string' && /^\/media\/video\/[a-f0-9]{64}$/.test(block.url)) {
+                    out.push({ type: 'video', url: block.url });
+                }
+                continue;
+            }
             if (block.type === 'image') {
                 if (typeof block.url === 'string' && block.url.trim() !== '') {
                     out.push(Object.assign({}, block));

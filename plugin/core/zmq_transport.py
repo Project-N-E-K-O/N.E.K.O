@@ -557,6 +557,12 @@ class HostTransport:
         self._img_sock.setsockopt(zmq.MAXMSGSIZE, _IMAGE_MAX_BYTES)
         self._img_sock.bind("tcp://127.0.0.1:*")
         self.image_uplink_endpoint: str = self._img_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
+        self.video_socket = self._ctx.socket(zmq.REP)
+        self.video_socket.setsockopt(zmq.LINGER, 0)
+        self.video_socket.setsockopt(zmq.RCVHWM, 2)
+        self.video_socket.setsockopt(zmq.MAXMSGSIZE, 512 * 1024 + 256)
+        self.video_socket.bind("tcp://127.0.0.1:*")
+        self.video_endpoint = self.video_socket.getsockopt_string(zmq.LAST_ENDPOINT)
 
         self._closed = False
         self._sockets_closed = False
@@ -874,6 +880,7 @@ class HostTransport:
                     getattr(self, "_ul_sock", None),
                     getattr(self, "_msg_sock", None),
                     getattr(self, "_img_sock", None),
+                    getattr(self, "video_socket", None),
                 ):
                     if sock is None or getattr(sock, "closed", False):
                         continue
@@ -938,6 +945,7 @@ class ChildTransport:
         *,
         message_uplink_endpoint: str,
         image_uplink_endpoint: str | None = None,
+        video_endpoint: str | None = None,
         sync_ctx: zmq.Context | None = None,
         async_ctx: zmq.asyncio.Context | None = None,
     ) -> None:
@@ -978,6 +986,9 @@ class ChildTransport:
         self._uplink_endpoint = uplink_endpoint
         self._message_uplink_endpoint = message_uplink_endpoint
         self._uplink_token = uplink_token
+        self.video_endpoint = video_endpoint
+        self._video_busy = threading.Lock()
+        self._video_upload: asyncio.Task | None = None
         self._closed = False
 
     # ── downlink (async, event-loop only) ────────────────────────
@@ -988,6 +999,69 @@ class ChildTransport:
             raw = await self._dl_sock.recv()
             return pickle.loads(raw)  # type: ignore[return-value]
         return None
+
+    async def send_video(self, data: Any, timeout: float, *, mime: str = "video/mp4") -> dict:
+        if not self._video_busy.acquire(blocking=False):
+            raise RuntimeError("video upload already pending")
+        try:
+            self._video_upload = asyncio.create_task(self._send_video(data, timeout, mime))
+            return await self._video_upload
+        except asyncio.CancelledError:
+            if self._closed and not asyncio.current_task().cancelling():
+                raise RuntimeError("video transport closed during upload") from None
+            raise
+        finally:
+            self._video_upload = None
+            self._video_busy.release()
+
+    async def _send_video(self, data: Any, timeout: float, mime: str) -> dict:
+        from plugin.core.media_io import _run_file_operation
+        from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_INPUTS, VIDEO_TYPES
+
+        if self._closed or not self.video_endpoint:
+            raise RuntimeError("video transport unavailable")
+        async with asyncio.timeout(timeout):
+            if isinstance(data, bytes):
+                size = len(data)
+            else:
+                size = await _run_file_operation(data.seek, 0, 2)
+                await _run_file_operation(data.seek, 0)
+            if not 0 < size <= MAX_VIDEO_BYTES:
+                raise ValueError("video must be between 1 byte and 512 MiB")
+            format_id = bytes([VIDEO_INPUTS.index(mime)])
+            request_key = secrets.token_bytes(16)
+            prefix = self._uplink_token.encode() + b":" + request_key
+            with zmq.asyncio.Context.instance().socket(zmq.REQ) as sock:
+                sock.setsockopt(zmq.LINGER, 0)
+                sock.setsockopt(zmq.MAXMSGSIZE, 512)
+                sock.connect(self.video_endpoint)
+                for offset in range(0, size, VIDEO_CHUNK):
+                    if self._closed:
+                        raise RuntimeError("video transport closed during upload")
+                    header = offset.to_bytes(4) + size.to_bytes(4)
+                    count = min(VIDEO_CHUNK, size - offset)
+                    chunk = (data[offset:offset + count] if isinstance(data, bytes)
+                             else await _run_file_operation(data.read, count))
+                    if len(chunk) != count:
+                        raise ValueError("video changed during upload")
+                    await sock.send(prefix + header + format_id + chunk)
+                    reply = await sock.recv()
+                    if self._closed:
+                        raise RuntimeError("video transport closed during upload")
+                    if reply.startswith(b"error:"):
+                        raise RuntimeError(reply[6:].decode("ascii", "replace"))
+                    if reply == b"error":
+                        raise RuntimeError("video rejected or upload busy")
+                if len(reply) != 65 or reply[0] >= len(VIDEO_TYPES):
+                    raise RuntimeError("invalid video response")
+                mime = VIDEO_TYPES[reply[0]]
+                token = reply[1:].decode("ascii")
+                if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
+                    raise RuntimeError("invalid video response")
+                await sock.send(prefix + b"\xff")
+                if await sock.recv() != b"ok":
+                    raise RuntimeError("video upload was not committed")
+                return {"type": "video", "mime": mime, "url": f"/media/video/{token}"}
 
     async def send_image(
         self,
@@ -1199,6 +1273,13 @@ class ChildTransport:
             self._closed = True
             batcher = getattr(self, "_message_batcher", None)
             self._message_batcher = None
+        # Only the upload's loop may cancel its pending ZMQ operations.
+        upload = getattr(self, "_video_upload", None)
+        if upload is not None:
+            try:
+                upload.get_loop().call_soon_threadsafe(upload.cancel)
+            except RuntimeError:
+                pass  # The plugin thread has already closed its loop.
         batcher_exited = True
         if batcher is not None:
             try:

@@ -333,6 +333,8 @@ else:
 | ファイルサイズ | `MAX_SOURCE_IMAGE_BYTES` = 33554432（32 MiB） | `ValueError` |
 | 幅 × 高さ | `MAX_SOURCE_IMAGE_PIXELS` = 16777216 | `ValueError` |
 | JPEG に変換したあとのサイズ | `MAX_UPLOADED_IMAGE_BYTES` = 8388608（8 MiB） | `ValueError` |
+| 直近 60 秒間のアップロード要求 | プラグインごとに 120 回、プラグインサーバーごとに 480 回 | `RuntimeError` |
+| 同時実行と待機 | プラグインごとに 1 件、サーバーごとに 4 件、最大 8 件まで 1 秒間待機 | `RuntimeError` |
 | いちばん長い辺 | `MAX_IMAGE_EDGE` = 2048 | 縮小します。エラーにはなりません |
 | `timeout` | 3 秒、最大 30 秒 | `TimeoutError` |
 

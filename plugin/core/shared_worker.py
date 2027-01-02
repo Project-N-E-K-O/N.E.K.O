@@ -1152,6 +1152,8 @@ class _SharedWorkerRuntime:
         }
         if image_uplink_endpoint:
             child_transport_kwargs["image_uplink_endpoint"] = str(image_uplink_endpoint)
+        if msg.get("video_endpoint"):
+            child_transport_kwargs["video_endpoint"] = str(msg["video_endpoint"])
         child_transport = ChildTransport(
             downlink_endpoint,
             uplink_endpoint,

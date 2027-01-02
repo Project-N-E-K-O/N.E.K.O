@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import MessageBlockView from './MessageBlockView';
 import { parseChatMessage, type ChatMessage, type MessageBlock } from '../message-schema';
@@ -72,5 +72,20 @@ describe('MessageBlockView plain_text', () => {
   it('keeps plain_text through the schema', () => {
     const message = messageWith({ type: 'text', text: 'hi', plain_text: true });
     expect(message.blocks[0]).toEqual({ type: 'text', text: 'hi', plain_text: true });
+  });
+});
+
+describe('MessageBlockView video', () => {
+  it('offers a retry after a media load error', () => {
+    const message = messageWith({ type: 'video', url: `/media/video/${'a'.repeat(64)}` });
+    const { container } = render(<MessageBlockView block={message.blocks[0]} message={message} />);
+    const video = container.querySelector('video');
+    expect(video).not.toBeNull();
+
+    fireEvent.error(video!);
+    expect(screen.getByRole('status')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(container.querySelector('video')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 });

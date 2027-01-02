@@ -443,6 +443,7 @@ class StandbyShellPool:
         startup_options: dict[str, Any],
         message_uplink_endpoint: str,
         image_uplink_endpoint: str | None = None,
+        video_endpoint: str | None = None,
         model_gateway_options: dict[str, str] | None = None,
         service_options: dict[str, Any] | None = None,
         timeout: float | None = None,
@@ -469,6 +470,7 @@ class StandbyShellPool:
             "startup_options": dict(startup_options),
             "message_uplink_endpoint": message_uplink_endpoint,
             "image_uplink_endpoint": image_uplink_endpoint,
+            "video_endpoint": video_endpoint,
             "model_gateway_options": dict(model_gateway_options or {}),
             "service_options": dict(service_options or {}),
             "neko_env": {

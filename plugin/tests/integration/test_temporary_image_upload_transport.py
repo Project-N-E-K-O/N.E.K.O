@@ -45,6 +45,7 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
             host.uplink_token,
             message_uplink_endpoint=host.message_uplink_endpoint,
             image_uplink_endpoint=host.image_uplink_endpoint,
+            video_endpoint=host.video_endpoint,
         )
         manager = PluginCommunicationResourceManager(plugin_id="demo", transport=host)
         responses: asyncio.Queue[dict[str, object]] = asyncio.Queue()
@@ -54,6 +55,7 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
             logger=_Logger(),  # type: ignore[arg-type]
             status_queue=None,
             _image_transport=child,
+            _video_transport=child,
         )
 
         async def _pump_responses() -> None:
@@ -66,6 +68,50 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
         await manager.start()
         pump = asyncio.create_task(_pump_responses())
         try:
+            import av
+            from plugin.core.video_store import video_mime, video_size, read_chunk
+
+            buf = BytesIO()
+            with av.open(buf, "w", format="mp4") as out:
+                stream = out.add_stream("libx264", rate=10)
+                stream.width = stream.height = 64
+                frame = av.VideoFrame(64, 64, "yuv420p")
+                for plane in frame.planes:
+                    plane.update(bytes(plane.buffer_size))
+                out.mux(stream.encode(frame))
+                out.mux(stream.encode())
+            import os
+            sample = os.environ.get("NEKO_TEST_VIDEO_PATH")
+            payload = await asyncio.to_thread(Path(sample).read_bytes) if sample else buf.getvalue()
+            assert host.video_endpoint != host.image_uplink_endpoint
+            with BytesIO(payload) as stream:
+                video, image = await asyncio.gather(
+                    ctx.media.upload(stream, mime="video/mp4"),
+                    ctx.images.upload(_png_bytes(), mime="image/png"),
+                )
+            assert image["type"] == "image"
+            assert video["type"] == "video"
+            token = str(video["url"]).removeprefix("/media/video/")
+            assert video_size(token, "demo") == len(payload)
+            for start in range(0, len(payload), 512 * 1024):
+                assert read_chunk(token, start, 512 * 1024) == payload[start:start + 512 * 1024]
+            assert video_size(token, "other") is None
+            assert video_mime(token) == "video/mp4"
+            webm = BytesIO()
+            with av.open(webm, "w", format="webm") as out:
+                encoder = out.add_stream("libvpx-vp9", rate=10)
+                encoder.width = encoder.height = 64
+                out.mux(encoder.encode(frame))
+                out.mux(encoder.encode())
+            part = await ctx.media.upload(webm.getvalue(), mime="video/webm")
+            key = str(part["url"]).removeprefix("/media/video/")
+            assert part["mime"] == video_mime(key) == "video/webm"
+            assert read_chunk(key, 0, len(webm.getvalue())) == webm.getvalue()
+            with pytest.raises(RuntimeError):
+                await ctx.media.upload(webm.getvalue(), mime="video/mp4")
+            with pytest.raises(RuntimeError):
+                await ctx.media.upload(b"invalid", mime="video/mp4")
+
             parts = await asyncio.gather(
                 ctx.images.upload(_png_bytes("blue"), mime="image/png"),
                 ctx.images.upload(_png_bytes("red"), mime="image/png"),
@@ -82,9 +128,11 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
         finally:
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
-            await manager.shutdown()
-            child.close()
-            host.close()
+            try:
+                await asyncio.wait_for(manager.shutdown(), timeout=0.4)
+            finally:
+                child.close()
+                host.close()
 
     asyncio.run(_run())
 

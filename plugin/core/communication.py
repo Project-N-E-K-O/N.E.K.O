@@ -169,6 +169,7 @@ class PluginCommunicationResourceManager:
     _uplink_consumer_task: Optional[asyncio.Task] = None
     _message_consumer_task: Optional[asyncio.Task] = None
     _image_consumer_task: Optional[asyncio.Task] = None
+    _video_consumer_task: Optional[asyncio.Task] = None
     _shutdown_event: Optional[asyncio.Event] = None
     _owner_loop: Optional[asyncio.AbstractEventLoop] = None
     _startup_result: Optional[dict] = field(default=None, init=False, repr=False)
@@ -238,6 +239,14 @@ class PluginCommunicationResourceManager:
         ):
             self._image_consumer_task = asyncio.create_task(self._consume_images())
             self.logger.debug("Started image consumer for plugin {}", self.plugin_id)
+        if getattr(self.transport, "video_endpoint", None) and (
+            self._video_consumer_task is None or self._video_consumer_task.done()
+        ):
+            from plugin.core.video_store import receive_videos
+
+            self._video_consumer_task = asyncio.create_task(receive_videos(
+                self.transport.video_socket, self.transport, self.plugin_id
+            ))
         if self.process_status is not None and (self._process_watch_task is None or self._process_watch_task.done()):
             self._process_watch_task = asyncio.create_task(self._watch_process())
 
@@ -319,16 +328,14 @@ class PluginCommunicationResourceManager:
         if se is not None:
             se.set()
 
-        # Let both independent consumers drain briefly, then cancel together.
         graceful = min(0.5, float(timeout)) if timeout is not None else 0.5
-        # Each consumer is drained then cancelled individually, and a
-        # cross-loop one is awaited to completion: the cleanup below must not
-        # start while a consumer can still resolve a pending future or enqueue
-        # another message.
+        # Video cancellation may outlive shutdown while a file worker drains.
+        # Only the other consumers can still resolve RPCs or enqueue messages.
         consumer_tasks = [
             self._uplink_consumer_task,
             self._message_consumer_task,
             self._image_consumer_task,
+            self._video_consumer_task,
             self._process_watch_task,
         ]
         for consumer_task in consumer_tasks:
@@ -337,6 +344,10 @@ class PluginCommunicationResourceManager:
             current_loop = asyncio.get_running_loop()
             task_loop = consumer_task.get_loop()
             if task_loop is current_loop:
+                if consumer_task is self._video_consumer_task:
+                    consumer_task.cancel()
+                    await asyncio.wait({consumer_task}, timeout=graceful)
+                    continue
                 if consumer_task in self._polling_tasks:
                     # Parked in poll: wake it now rather than waiting up to
                     # QUEUE_GET_TIMEOUT. _poll_transport turns this into one
@@ -368,10 +379,11 @@ class PluginCommunicationResourceManager:
                     except Exception:
                         cancel_coro.close()
                         raise
-                    await asyncio.wait_for(
-                        asyncio.wrap_future(cancel_future),
-                        timeout=graceful,
-                    )
+                    wrapped = asyncio.wrap_future(cancel_future)
+                    if task is self._video_consumer_task:
+                        await asyncio.wait({wrapped}, timeout=graceful)
+                    else:
+                        await asyncio.wait_for(wrapped, timeout=graceful)
                 else:
                     task.cancel()
 
@@ -380,6 +392,7 @@ class PluginCommunicationResourceManager:
         self._uplink_consumer_task = None
         self._message_consumer_task = None
         self._image_consumer_task = None
+        self._video_consumer_task = None
         self._shutdown_event = None
         self.logger.debug("Communication for plugin {} shutdown complete", self.plugin_id)
 
@@ -842,6 +855,7 @@ class PluginCommunicationResourceManager:
     async def _consume_images(self) -> None:
         """Store isolated-media uploads and return a small URL response."""
         from plugin.core.image_store import get_image_store
+        from plugin.core.media_limits import IMAGES
 
         self._ensure_shutdown_event()
         se = self._shutdown_event
@@ -864,23 +878,25 @@ class PluginCommunicationResourceManager:
                 try:
                     if metadata.get("type") != "IMAGE_UPLOAD":
                         raise ValueError("unsupported image upload message")
-                    if metadata.get("mime") != "image/jpeg":
-                        raise ValueError(
-                            "temporary image transport accepts normalized JPEG only"
-                        )
-                    image_id = await asyncio.to_thread(
-                        get_image_store().put,
-                        data,
-                        mime="image/jpeg",
-                    )
-                    response = {
-                        "type": "IMAGE_UPLOAD_RESULT",
-                        "request_id": request_id,
-                        "result": {
+                    if metadata.get("mime") == "image/jpeg":
+                        await IMAGES.acquire(self.plugin_id)
+                        try:
+                            image_id = await asyncio.to_thread(get_image_store().put, data, mime="image/jpeg")
+                        finally:
+                            IMAGES.release(self.plugin_id)
+                        part = {
                             "type": "image",
                             "url": f"{_resolve_plugin_server_base_url()}/media/{image_id}",
                             "mime": "image/jpeg",
-                        },
+                        }
+                    else:
+                        raise ValueError(
+                            "temporary image transport accepts normalized JPEG only"
+                        )
+                    response = {
+                        "type": "IMAGE_UPLOAD_RESULT",
+                        "request_id": request_id,
+                        "result": part,
                     }
                 except Exception as exc:
                     response = {
@@ -888,7 +904,7 @@ class PluginCommunicationResourceManager:
                         "request_id": request_id,
                         "error": {
                             "code": "image_upload_failed",
-                            "message": str(exc),
+                            "message": str(exc) or "media queue timeout",
                         },
                     }
                 await self.transport.send_response(response)

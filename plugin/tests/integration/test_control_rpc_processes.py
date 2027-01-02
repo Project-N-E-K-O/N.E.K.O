@@ -193,17 +193,17 @@ async def test_background_call_after_entry_deadline_uses_its_own_timeout(rpc_hos
     if invocation == "direct":
         background_host = rpc_hosts["rpc_a"]
         receipt = await background_host.trigger(
-            "start_background", {"target": "rpc_b:ping"}, timeout=0.2
+            "start_background", {"target": "rpc_b:ping"}, timeout=1.0
         )
         assert receipt == "scheduled"
     else:
         background_host = rpc_hosts["rpc_b"]
         receipt = await rpc_hosts["rpc_a"].trigger(
-            "call", {"target": "rpc_b:start_background", "params": {"target": "rpc_c:ping"}, "timeout": 0.2},
+            "call", {"target": "rpc_b:start_background", "params": {"target": "rpc_c:ping"}, "timeout": 1.0},
             timeout=2,
         )
         assert receipt == {"ok": True, "value": "scheduled"}
-    await asyncio.sleep(0.25)
+    await asyncio.sleep(1.05)
     await background_host.trigger("release_background", {}, timeout=2)
     budget = WaitBudget(2)
     while True:

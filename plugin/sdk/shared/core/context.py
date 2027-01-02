@@ -334,6 +334,12 @@ class SdkContext:
         return cast(SdkBusContext | None, self._bus_ctx)
 
     @property
+    def media(self):
+        from .media import PluginMedia
+
+        return PluginMedia(self._host_ctx)
+
+    @property
     def images(self) -> object:
         return getattr(self._host_ctx, "images")
 

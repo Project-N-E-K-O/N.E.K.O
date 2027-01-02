@@ -331,6 +331,8 @@ class PluginContext:
         repr=False,
     )
     _image_transport: Optional[Any] = None
+    _video_transport: Optional[Any] = None
+    _video_uploads_blocked: bool = False
     _images: Optional[Any] = None
     _model_gateway_base_url: str = field(default="", repr=False)
     _model_gateway_token: str = field(default="", repr=False)
@@ -370,6 +372,12 @@ class PluginContext:
         from plugin.sdk.shared.core.reply_tail import ReplyTailClient
 
         return ReplyTailClient(self)
+
+    @property
+    def media(self):
+        from plugin.sdk.shared.core.media import PluginMedia
+
+        return PluginMedia(self)
 
     @property
     def images(self) -> Any:
@@ -1653,8 +1661,10 @@ class PluginContext:
                     "`part = await ctx.images.upload(data, mime=...)` returns a "
                     "push-ready image part that does not travel inline."
                 )
+            elif dominant == "video":
+                remedy = "Use await ctx.media.upload(data, mime=...) with a supported video and push the returned part."
             else:
-                # There is no upload helper for audio/video today, so naming one
+                # There is no upload helper for audio today, so naming one
                 # would send the author after an API that is not there. Say what
                 # IS true: make the payload smaller, or host it and reference it.
                 remedy = (

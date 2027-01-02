@@ -1259,6 +1259,7 @@ class PluginHost(PluginHostBase):
             ),
             kwargs={
                 "message_uplink_endpoint": self.transport.message_uplink_endpoint,
+                "video_endpoint": getattr(self.transport, "video_endpoint", None),
                 "image_uplink_endpoint": getattr(
                     self.transport,
                     "image_uplink_endpoint",
@@ -1393,6 +1394,7 @@ class PluginHost(PluginHostBase):
                         uplink_token=getattr(self.transport, "uplink_token", ""),
                         startup_options=self._startup_options,
                         message_uplink_endpoint=self.transport.message_uplink_endpoint,
+                        video_endpoint=getattr(self.transport, "video_endpoint", None),
                         image_uplink_endpoint=getattr(
                             self.transport,
                             "image_uplink_endpoint",

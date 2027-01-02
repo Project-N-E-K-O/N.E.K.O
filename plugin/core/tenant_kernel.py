@@ -67,6 +67,7 @@ def build_plugin_context(
         message_queue=message_sender,
         _plugin_comm_queue=comm_sender,
         _image_transport=child_transport,
+        _video_transport=child_transport,
         _entry_map=None,
         _instance=None,
         _model_gateway_base_url=str((model_gateway_options or {}).get("base_url") or ""),
@@ -913,6 +914,7 @@ class TenantCommandKernel:
             req_id = msg.get("req_id", "unknown")
             self.logger.info("{} FREEZE req_id={}", self._log_prefix, req_id)
             self.ctx._image_uploads_blocked = True
+            self.ctx._video_uploads_blocked = True
             ret: dict[str, Any] = {"req_id": req_id, "success": False, "data": None, "error": None}
             persisted_state = False
             try:
@@ -1002,6 +1004,7 @@ class TenantCommandKernel:
                     self.plugin_id,
                 )
             self.ctx._image_uploads_blocked = False
+            self.ctx._video_uploads_blocked = False
             return True
 
         if msg_type == "BUS_CHANGE":

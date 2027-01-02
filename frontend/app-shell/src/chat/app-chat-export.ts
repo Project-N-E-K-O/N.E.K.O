@@ -705,6 +705,10 @@ export function init(): void {
         blocks.forEach(function (block) {
             if (!block || typeof block !== 'object') return;
             if (memeOnly && block.type !== 'image') return;
+            if (block.type === 'video') {
+                parts.push('[' + translateLabel('chat.exportVideoLabel', 'Video') + ']');
+                return;
+            }
             if (musicOnly && !isMusicExportBlock(message, block)) return;
             if (block.type === 'html_card') {
                 if (block.summary) parts.push(String(block.summary));
@@ -763,6 +767,10 @@ export function init(): void {
         blocks.forEach(function (block) {
             if (!block || typeof block !== 'object') return;
             if (memeOnly && block.type !== 'image') return;
+            if (block.type === 'video') {
+                lines.push(escapeMarkdown('[' + translateLabel('chat.exportVideoLabel', 'Video') + ']'));
+                return;
+            }
             if (musicOnly && !isMusicExportBlock(message, block)) return;
             if (block.type === 'html_card') {
                 if (block.summary) lines.push(escapeMarkdown(block.summary));

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
+    BinaryIO,
     TYPE_CHECKING,
     Any,
     Callable,
@@ -139,6 +140,12 @@ class BusProtocol(Protocol):
     memory: BusMemoryProtocol | None
 
 
+class PluginMediaProtocol(Protocol):
+    async def upload(
+        self, data: bytes | BinaryIO, *, mime: str, timeout: float = 120.0
+    ) -> dict[str, object]: ...
+
+
 class PluginImagesProtocol(Protocol):
     async def upload(
         self,
@@ -186,6 +193,9 @@ class PluginPermissionsProtocol(Protocol):
 class PluginContextProtocol(Protocol):
     @property
     def images(self) -> PluginImagesProtocol: ...
+
+    @property
+    def media(self) -> PluginMediaProtocol: ...
 
     @property
     def permissions(self) -> PluginPermissionsProtocol: ...
@@ -362,6 +372,7 @@ __all__ = [
     "PushMessageRejected",
     "PushMessageResult",
     "PluginImagesProtocol",
+    "PluginMediaProtocol",
     "PluginModelsProtocol",
     "ReplyTailProtocol",
     "PushMessageSubmitted",
