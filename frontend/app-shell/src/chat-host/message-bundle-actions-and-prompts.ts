@@ -2598,8 +2598,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
 
     var GALGAME_FETCH_TIMEOUT_MS = 30000;
     var _galgameAbortController: AbortController | null = null;
+    let currentGalgameRequest: { messageId?: string; body: string } | null = null;
 
     function abortPendingGalgameFetch() {
+        currentGalgameRequest = null;
         if (_galgameAbortController) {
             try { _galgameAbortController.abort(); } catch (_) {}
             _galgameAbortController = null;
@@ -2638,35 +2640,6 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         if (!history.length) return;
         if (history[history.length - 1].role !== 'assistant') return;
 
-        // Cancel any prior in-flight request — keeps summary-tier load down
-        // when turns arrive faster than the model can answer, and ensures a
-        // hung server side isn't held open while the panel is no longer
-        // listening for it.
-        abortPendingGalgameFetch();
-        var controller = (typeof AbortController === 'function') ? new AbortController() : null;
-        _galgameAbortController = controller;
-        var requestSeq = ++I.state._galgameRequestSeq;
-        I.state.galgameOptions = [];
-        I.state.galgameOptionsLoading = true;
-        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
-
-        // 30s timeout cleanup: clears loading state in addition to aborting,
-        // so the catch's blanket AbortError swallow doesn't leave the panel
-        // stuck. Aborts triggered by invalidation paths instead bump the seq
-        // *and* clear state up front, so the catch's seq-mismatch return is
-        // still the right thing for those.
-        var timeoutId = controller ? setTimeout(function () {
-            timeoutId = null;
-            if (_galgameAbortController === controller) {
-                _galgameAbortController = null;
-            }
-            try { if (controller) controller.abort(); } catch (_) {}
-            if (requestSeq !== I.state._galgameRequestSeq) return;
-            I.state.galgameOptions = [];
-            I.state.galgameOptionsLoading = false;
-            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
-        }, GALGAME_FETCH_TIMEOUT_MS) : null;
-
         var payload: GalgamePayload = {
             messages: history,
             language: pickAcceptLanguage()
@@ -2687,6 +2660,48 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             }
         } catch (_) {}
 
+        // F8 and restoring the minimized chat can reopen the same turn many times.
+        // Compare before aborting so a pending fetch can finish. The body also
+        // covers edits, locale and name changes without a new message ID.
+        const body = JSON.stringify(payload);
+        const messageId = findLatestDialogueMessage(I.state.messages)?.id;
+        if (requestOptions.reuseExisting && currentGalgameRequest?.body === body
+                && currentGalgameRequest.messageId === messageId
+                && (I.state.galgameOptionsLoading || I.state.galgameOptions.length > 0)) {
+            return;
+        }
+
+        // Cancel any prior in-flight request — keeps summary-tier load down
+        // when turns arrive faster than the model can answer, and ensures a
+        // hung server side isn't held open while the panel is no longer
+        // listening for it.
+        abortPendingGalgameFetch();
+        currentGalgameRequest = { messageId, body };
+        var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+        _galgameAbortController = controller;
+        var requestSeq = ++I.state._galgameRequestSeq;
+        I.state.galgameOptions = [];
+        I.state.galgameOptionsLoading = true;
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
+
+        // 30s timeout cleanup: clears loading state in addition to aborting,
+        // so the catch's blanket AbortError swallow doesn't leave the panel
+        // stuck. Aborts triggered by invalidation paths instead bump the seq
+        // *and* clear state up front, so the catch's seq-mismatch return is
+        // still the right thing for those.
+        var timeoutId = controller ? setTimeout(function () {
+            timeoutId = null;
+            if (_galgameAbortController === controller) {
+                _galgameAbortController = null;
+            }
+            try { if (controller) controller.abort(); } catch (_) {}
+            if (requestSeq !== I.state._galgameRequestSeq) return;
+            currentGalgameRequest = null;
+            I.state.galgameOptions = [];
+            I.state.galgameOptionsLoading = false;
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
+        }, GALGAME_FETCH_TIMEOUT_MS) : null;
+
         function clearTimer() {
             if (timeoutId !== null) {
                 clearTimeout(timeoutId);
@@ -2700,12 +2715,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         fetch('/api/galgame/options', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
+            body,
             signal: controller ? controller.signal : undefined
         }).then(function (resp) {
             if (!resp || !resp.ok) throw new Error('HTTP ' + (resp && resp.status));
             return resp.json();
-        }).then(function (data: { options?: GalgameOption[] }) {
+        }).then(function (data: { options?: GalgameOption[]; fallback?: boolean }) {
             clearTimer();
             if (requestSeq !== I.state._galgameRequestSeq) return;
             var opts = (data && Array.isArray(data.options)) ? data.options.slice(0, 3) : [];
@@ -2714,15 +2729,18 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             }).map(function (o: GalgameOption) {
                 return { label: String(o.label).slice(0, 4), text: String(o.text) };
             });
+            // Show fallback choices now, but let the next restore retry generation.
+            if (!opts.length || data.fallback === true) currentGalgameRequest = null;
             I.state.galgameOptions = opts;
             I.state.galgameOptionsLoading = false;
             requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         }).catch(function (err) {
             clearTimer();
             if (requestSeq !== I.state._galgameRequestSeq) return;
-            // Aborts come from invalidation paths that have already cleared
-            // visible state, so swallow them silently.
-            if (err && err.name === 'AbortError') return;
+            // A local abort already cleared the panel. Other network failures
+            // must release the pending request so the next open can retry.
+            if (controller?.signal.aborted) return;
+            currentGalgameRequest = null;
             console.warn('[ReactChatWindow] galgame options fetch failed:', err);
             I.state.galgameOptions = [];
             I.state.galgameOptionsLoading = false;
@@ -2751,7 +2769,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             I.state.pendingIcebreakerGalgameHandoffMessageId = '';
             handoffOptions = null;
         }
-        requireBinding(I, 'fetchGalgameOptionsForLatestTurn')(handoffOptions || undefined);
+        requireBinding(I, 'fetchGalgameOptionsForLatestTurn')({ ...handoffOptions, reuseExisting: true });
     };
 
     I.handleGalgameModeToggle = function handleGalgameModeToggle() {
@@ -2777,9 +2795,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         if (!text) return false;
         // Clear options immediately so the panel doesn't keep stale entries while
         // the next turn streams in.
-        I.state.galgameOptions = [];
-        I.state.galgameOptionsLoading = false;
-        I.state._galgameRequestSeq += 1;
+        requireBinding(I, 'invalidatePendingGalgameRequest')();
         requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
 
         var detail: HostEventMap['galgame-option-select'] = {

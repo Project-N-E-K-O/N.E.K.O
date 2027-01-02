@@ -3212,10 +3212,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         });
     }
 
-    // closeWindow / hidden-state turn-end both invalidate the
-    // GalGame option list, so reopening must re-fetch for the
-    // latest assistant turn or the user would see a permanently
-    // empty panel until the next reply arrives.
+    // Explicit close clears choices. Temporary hides (including F8) keep them.
+    // Check the latest turn on reopen so the host can reuse matching choices
+    // or fetch once if the conversation advanced while hidden.
     // Wait for app-chat-adapter's realistic queue to drain before
     // building the request — same race the turn-end handler
     // protects against, just with a shorter cap because by the

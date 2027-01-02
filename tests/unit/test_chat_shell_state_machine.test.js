@@ -181,9 +181,13 @@ async function createHostPage(t, options = {}) {
   const vmContext = dom.getInternalVMContext();
   page.parts = initChatHostInContext(vmContext);
   page.parts.waitForAssistantBubblesFlushed = () => Promise.resolve();
-  page.parts.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
-    page.galgameFetches += 1;
-  };
+  if (options.galgameFetch) {
+    w.fetch = options.galgameFetch;
+  } else {
+    page.parts.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
+      page.galgameFetches += 1;
+    };
+  }
   page.parts.state.galgameModeEnabled = true;
 
   await flush();
@@ -2235,6 +2239,122 @@ test('deferred explicit open under model-manager hidden is not dropped by a subs
   assert.equal(page.overlay.hidden, false);
   assert.equal(page.props.compactChatState, 'input');
   assert.equal(host.getLaunchCoordinatorState().pendingDeferredIntent, null);
+});
+
+for (const mode of ['compact', 'full']) {
+  test(`GalGame reuses pending and completed options across F8 and minimization (${mode})`, async (t) => {
+    const requests = [];
+    const page = await createHostPage(t, {
+      sameWindow: mode === 'compact', dataInitialMode: mode,
+      desktopHost: { chatSurface: { supportsSurfaceSnapshot: true, dispatchCommand: () => ({ accepted: true }) } },
+      galgameFetch(url, init) {
+        assert.equal(url, '/api/galgame/options');
+        const response = deferred();
+        requests.push({ ...response, signal: init.signal, payload: JSON.parse(init.body) });
+        return response.promise;
+      },
+    });
+    const host = page.w.reactChatWindowHost;
+    let seq = 0;
+    async function show(visible, effectiveSurfaceMode = mode) {
+      page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+        detail: {
+          protocolVersion: 1, seq: ++seq, surfaceMode: mode, effectiveSurfaceMode,
+          visible, renderActive: visible, suppressions: visible ? [] : ['hide-all'],
+        },
+      }));
+      await flush();
+      assert.equal(page.overlay.hidden, !visible);
+      assert.equal(host.getChatSurfaceMode(), effectiveSurfaceMode);
+    }
+    const reply = text => ({ ok: true, json: async () => ({ options: [{ label: 'A', text }] }) });
+    await show(false);
+    host.setMessages([{ id: 'a1', role: 'assistant', blocks: [{ type: 'text', text: 'Hello' }] }]);
+    await show(true);
+    assert.equal(requests.length, 1);
+    for (let i = 0; i < 12; i++) {
+      await show(false);
+      await show(true);
+    }
+    assert.equal(requests.length, 1, 'F8 must not restart the pending request');
+    assert.equal(requests[0].signal.aborted, false);
+    await show(false);
+    requests[0].resolve(reply('First choice'));
+    await flush();
+    await show(true);
+    if (mode === 'compact') {
+      await show(true, 'minimized');
+      await show(false, 'minimized');
+      await show(true, 'minimized');
+      await show(true);
+    }
+    assert.equal(requests.length, 1, 'the completed choices survive a temporary hide');
+    assert.equal(page.parts.state.galgameOptions[0].text, 'First choice');
+
+    // A proactive turn can arrive while hidden without an intervening user message.
+    await show(false);
+    host.appendMessage({ id: 'a2', role: 'assistant', blocks: [{ type: 'text', text: 'New reply' }] });
+    assert.equal(requests.length, 1);
+    await show(true);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].payload.messages.at(-1).text, 'New reply');
+    requests[1].resolve(reply('Second choice'));
+    await flush();
+    assert.equal(page.parts.state.galgameOptions[0].text, 'Second choice');
+    host.refreshGalgameOptions();
+    assert.equal(requests.length, 3, 'explicit refresh remains available');
+    host.setGalgameModeEnabled(false, { persist: false });
+    assert.equal(requests[2].signal.aborted, true);
+  });
+}
+
+test('GalGame retries empty or failed requests and refreshes when the same bubble changes', async (t) => {
+  const requests = [];
+  const page = await createHostPage(t, {
+    web: true, sameWindow: false,
+    galgameFetch: async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      if (requests.length === 1) return { ok: false, status: 503 };
+      if (requests.length === 2) return { ok: true, json: async () => ({ options: [] }) };
+      if (requests.length === 3) {
+        const options = ['A', 'B', 'C'].map(label => ({ label, text: 'Fallback ' + label }));
+        return { ok: true, status: 200, json: async () => ({ success: true, fallback: true, options }) };
+      }
+      const options = [{ label: 'A', text: 'Choice' }];
+      return { ok: true, json: async () => ({ options }) };
+    },
+  });
+  const host = page.w.reactChatWindowHost;
+  host.setMessages([{ id: 'a1', role: 'assistant', blocks: [{ type: 'text', text: 'Hello' }] }]);
+  await host.openWindow({ source: 'user' });
+  await flush();
+  assert.equal(requests.length, 1);
+  const restore = async () => {
+    page.parts.refetchGalgameOptionsAfterOpen();
+    await flush();
+  };
+  await restore();
+  await restore();
+  assert.equal(requests.length, 3);
+  assert.equal(page.parts.state.galgameOptions[0].text, 'Fallback A');
+  await restore();
+  assert.equal(requests.length, 4, 'restore retries a 200 response with fallback options');
+  assert.equal(page.parts.state.galgameOptions[0].text, 'Choice');
+  await restore();
+  assert.equal(requests.length, 4, 'restore reuses the successful retry');
+  host.updateMessage('a1', { blocks: [{ type: 'text', text: 'Edited' }] });
+  await restore();
+  assert.equal(requests.at(-1).messages.at(-1).text, 'Edited');
+  page.w.getCurrentLocale = () => 'ja';
+  await restore();
+  assert.equal(requests.at(-1).language, 'ja');
+  page.w.appState.lanlan_name = 'Another';
+  await restore();
+  assert.equal(requests.at(-1).lanlan_name, 'Another');
+  host.closeWindow();
+  await host.openWindow({ source: 'user' });
+  await flush();
+  assert.equal(requests.length, 8, 'explicit close invalidates the previous choices');
 });
 
 test('authoritative visible:true -> false snapshot runs full local close teardown without echoing request-close', async (t) => {
