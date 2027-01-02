@@ -20,6 +20,7 @@ MARTLLM = 'https://api.martllm.com/v1'
 WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
 NODECODE = 'https://api.nodecode.ai/v1'
 HOPSCOTCH = 'https://api.hopscotchlabs.ai/v1'
+QUICKSILVERPRO = 'https://api.quicksilverpro.io/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
 GLM_CODING_PLAN = 'https://open.bigmodel.cn/api/coding/paas/v4'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
@@ -28,7 +29,8 @@ GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
 _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
     ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', NODECODE: 'nodecode',
-    HOPSCOTCH: 'hopscotch', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
+    HOPSCOTCH: 'hopscotch', QUICKSILVERPRO: 'quicksilverpro', STANDARDCOMPUTE: 'standardcompute',
+    GEMINI: 'gemini',
     GLM_CODING_PLAN: 'glm_coding_plan',
 }
 
@@ -696,3 +698,54 @@ def test_hopscotch_maps_only_measured_glm_ids():
         bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
         assert 'thinking' not in bodies[0]
         assert 'reasoning_effort' not in bodies[0]
+
+
+@pytest.mark.unit
+def test_quicksilverpro_default_model_sends_top_level_effort_both_ways():
+    """QuickSilver Pro ignores thinking:{type:disabled} on deepseek-v4.1-flash-1214 (the default of
+    every chat slot except memory), so regular turns send reasoning_effort=none and Focus sends low
+    (measured 2026-12-31)."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['quicksilverpro']
+    assert profile['OPENROUTER_URL'] == QUICKSILVERPRO
+    model = profile['CONVERSATION_MODEL']
+    assert P.resolve_router_model(model, _dialect(QUICKSILVERPRO)) == 'deepseek-v4.1-flash'
+    focus = focus_extra_body(model, _dialect(QUICKSILVERPRO))
+    tools = [{'type': 'function', 'function': {
+        'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
+    }}]
+    bodies, _ = _wire_bodies(model, QUICKSILVERPRO, (
+        {}, {'extra_body': focus}, {'tools': tools}, {'extra_body': focus, 'tools': tools},
+    ))
+    assert [body['reasoning_effort'] for body in bodies] == ['none', 'low', 'none', 'low']
+    for body in bodies:
+        assert 'thinking' not in body
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('model', [
+    'deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash', 'deepseek-v4-flash',
+])
+def test_quicksilverpro_other_deepseek_flash_ids_send_top_level_effort(model):
+    """The other DeepSeek Flash ids ignore thinking:{type:disabled} too (measured 2026-12-31)."""
+    focus = focus_extra_body(model, _dialect(QUICKSILVERPRO))
+    bodies, _ = _wire_bodies(model, QUICKSILVERPRO, ({}, {'extra_body': focus}))
+    assert [body['reasoning_effort'] for body in bodies] == ['none', 'low']
+    for body in bodies:
+        assert 'thinking' not in body
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('model,efforts', [
+    ('gemini-3.5-flash-lite', ['minimal', 'low']),
+    ('gemini-4-hydrogen', ['low', 'low']),
+])
+def test_quicksilverpro_gemini_drops_the_google_form(model, efforts):
+    """QuickSilver Pro answers 400 to Google's extra_body.google form (measured 2026-12-31)."""
+    focus = focus_extra_body(model, _dialect(QUICKSILVERPRO))
+    bodies, _ = _wire_bodies(model, QUICKSILVERPRO, ({}, {'extra_body': focus}))
+    assert [body['reasoning_effort'] for body in bodies] == efforts
+    for body in bodies:
+        assert 'extra_body' not in body
+        assert 'google' not in body

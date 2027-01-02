@@ -131,6 +131,7 @@ def test_omni_streams_thinking_outside_content():
     # Every Coding Plan model always thinks, at max by default. The pay-as-you-go glm row
     # also serves models without reasoning_effort, so it stays native.
     ("glm_coding_plan", "EXTRA_BODY_GLM_PLAN_MEMORY_THINKING"),
+    ("quicksilverpro", "EXTRA_BODY_QUICKSILVERPRO_MEMORY_THINKING"),
     ("glm", None),
     ("", None),
     (None, None),

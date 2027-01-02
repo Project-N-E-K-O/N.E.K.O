@@ -460,6 +460,20 @@
       "vision_model": "z-ai/glm-5.3-flash",
       "agent_model": "z-ai/glm-5.3-flash"
     },
+    "quicksilverpro": {
+      "key": "quicksilverpro",
+      "name": "QuickSilver Pro",
+      "description": "付费模型网关，OpenAI 兼容接口，一个 Key 调用多家模型，国内版不支持",
+      "openrouter_url": "https://api.quicksilverpro.io/v1",
+      "conversation_model": "deepseek-v4.1-flash-1214",
+      "memory_model": "gpt-6-luna",
+      "recognition_model": "deepseek-v4.1-flash-1214",
+      "decision_model": "jev-1.13",
+      "decision_protocol": "systemone",
+      "decision_url": "https://api.quicksilverpro.io/v1/systemone",
+      "vision_model": "deepseek-v4.1-flash-1214",
+      "agent_model": "deepseek-v4.1-flash-1214"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni",
@@ -547,6 +561,7 @@
     "worldrouter": "ASSIST_API_KEY_WORLDROUTER",
     "nodecode": "ASSIST_API_KEY_NODECODE",
     "hopscotch": "ASSIST_API_KEY_HOPSCOTCH",
+    "quicksilverpro": "ASSIST_API_KEY_QUICKSILVERPRO",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -660,6 +675,10 @@
     },
     "hopscotch": {
       "config_field": "assistApiKeyHopscotch",
+      "restricted": true
+    },
+    "quicksilverpro": {
+      "config_field": "assistApiKeyQuicksilverpro",
       "restricted": true
     },
     "vllm_omni": {

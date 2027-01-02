@@ -48,6 +48,7 @@ DEFAULT_CORE_CONFIG = {
     "assistApiKeyWorldrouter": "",
     "assistApiKeyNodecode": "",
     "assistApiKeyHopscotch": "",
+    "assistApiKeyQuicksilverpro": "",
     "assistApiKeyGrok": "",
     "assistApiKeyDoubao": "",
     "assistApiKeyDoubaoTts": "",
@@ -363,6 +364,19 @@ DEFAULT_ASSIST_API_PROFILES = {
         'VISION_MODEL': "z-ai/glm-5.3-flash",
         'AGENT_MODEL': "z-ai/glm-5.3-flash",
     },
+    'quicksilverpro': {
+        'OPENROUTER_URL': "https://api.quicksilverpro.io/v1",
+        'CONVERSATION_MODEL': "deepseek-v4.1-flash-1214",
+        'MEMORY_MODEL': "gpt-6-luna",
+        'RECOGNITION_MODEL': "deepseek-v4.1-flash-1214",
+        # Recall-shaped calls (1 to 2 questions, 16 options each) took at most 0.31 s at the
+        # median and 0.44 s at worst (72 calls, 2027-01-01), within the 2 s recall limit.
+        'DECISION_MODEL': "jev-1.13",
+        'DECISION_PROTOCOL': "systemone",
+        'DECISION_URL': "https://api.quicksilverpro.io/v1/systemone",
+        'VISION_MODEL': "deepseek-v4.1-flash-1214",
+        'AGENT_MODEL': "deepseek-v4.1-flash-1214",
+    },
     'vllm_omni': {
         'OPENROUTER_URL': "ws://localhost:8091/v1",
         'CONVERSATION_MODEL': "",
@@ -462,6 +476,7 @@ DEFAULT_ASSIST_API_KEY_FIELDS = {
     'worldrouter': 'ASSIST_API_KEY_WORLDROUTER',
     'nodecode': 'ASSIST_API_KEY_NODECODE',
     'hopscotch': 'ASSIST_API_KEY_HOPSCOTCH',
+    'quicksilverpro': 'ASSIST_API_KEY_QUICKSILVERPRO',
     'grok': 'ASSIST_API_KEY_GROK',
     'doubao': 'ASSIST_API_KEY_DOUBAO',
     'doubao_tts': 'ASSIST_API_KEY_DOUBAO_TTS',
