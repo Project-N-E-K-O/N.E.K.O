@@ -171,7 +171,7 @@ def test_unconfirmed_upload_expiry_preserves_existing_cache(monkeypatch):
     unconfirmed = BytesIO(b"client timed out")
     key = b"u" * 16
     monkeypatch.setattr(video_store, "_clips", {
-        "old": (time.monotonic() + 30, "demo", old, "video/mp4"),
+        "old": video_store._Clip(time.monotonic() + 30, "demo", old, "video/mp4", len(old.getvalue())),
     })
     monkeypatch.setattr(video_store, "_pending_confirmations", {
         key: ("unconfirmed", "demo", unconfirmed, "video/mp4"),
@@ -203,6 +203,59 @@ def test_stale_unconfirmed_expiry_does_not_remove_reused_key(monkeypatch):
     current.close()
 
 
+@pytest.mark.asyncio
+async def test_slow_video_read_does_not_block_other_clips(monkeypatch):
+    import asyncio
+    import threading
+
+    from plugin.core import video_store
+
+    monkeypatch.setattr(video_store, "_clips", {})
+    monkeypatch.setattr(video_store, "_CACHE_BYTES", 8)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    resume = threading.Event()
+
+    class SlowVideo(BytesIO):
+        def read(self, count):
+            loop.call_soon_threadsafe(started.set)
+            assert resume.wait(5)
+            return super().read(count)
+
+        def seek(self, *args):
+            assert not started.is_set(), "metadata access moved the active reader"
+            return super().seek(*args)
+
+    slow = SlowVideo(b"slow")
+    key = video_store._publish("a", slow)
+    reader = asyncio.create_task(asyncio.to_thread(video_store.read_chunk, key, 1, 2))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        assert video_store.video_size(key) == 4
+        other = BytesIO(b"fast")
+        second = video_store._publish("b", other)
+        assert video_store.video_size(second) == 4
+        assert video_store.read_chunk(second, 0, 4) == b"fast"
+        video_store._expire(second)
+        assert video_store.video_size(second) is None
+        async with asyncio.timeout(2):
+            while not other.closed:
+                await asyncio.sleep(0.01)
+        newest = BytesIO(b"newer")
+        third = video_store._publish("c", newest)
+        assert video_store.video_size(key) is None
+        assert not slow.closed
+        newest.close()
+        assert video_store.read_chunk(third, 0, 1) == b""
+    finally:
+        resume.set()
+        result = await reader
+    assert result == b"lo"
+    async with asyncio.timeout(2):
+        while not slow.closed:
+            await asyncio.sleep(0.01)
+
+
 @pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires POSIX fork")
 def test_forked_process_drops_inherited_video_cache():
     import os
@@ -217,7 +270,7 @@ def test_forked_process_drops_inherited_video_cache():
     staged = BytesIO(b"unconfirmed video")
     video_store._track_temp(data)
     video_store._track_temp(staged)
-    video_store._clips[token] = (time.monotonic() + 30, "owner", data, "video/mp4")
+    video_store._clips[token] = video_store._Clip(time.monotonic() + 30, "owner", data, "video/mp4", len(data.getvalue()))
     pending_key = b"p" * 16
     video_store._pending_confirmations[pending_key] = ("pending", "owner", staged, "video/mp4")
     read_fd, write_fd = os.pipe()

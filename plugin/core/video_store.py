@@ -1,5 +1,6 @@
 """Temporary, capability-addressed clips. Independent of the image budget."""
 import asyncio
+from dataclasses import dataclass, field
 import os
 import tempfile
 from typing import BinaryIO
@@ -13,7 +14,22 @@ from plugin.core.media_io import _run_file_operation
 from plugin.core.media_limits import VIDEOS
 from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_INPUTS, VIDEO_TYPES
 
-_clips: dict[str, tuple[float, str, BinaryIO, str]] = {}
+
+@dataclass
+class _Clip:
+    expires: float
+    owner: str
+    data: BinaryIO
+    mime: str
+    size: int
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def close(self) -> None:
+        with self.lock:
+            _close_temp(self.data)
+
+
+_clips: dict[str, _Clip] = {}
 _pending_confirmations: dict[bytes, tuple[str, str, BinaryIO, str]] = {}
 _lock = threading.Lock()
 _open_files: set[BinaryIO] = set()
@@ -136,48 +152,52 @@ def _expire(token: str) -> None:
     with _lock:
         record = _clips.pop(token, None)
     if record:
-        _close_temp(record[2])
+        asyncio.get_running_loop().run_in_executor(None, record.close)
 
 
 def _publish(owner: str, data: BinaryIO, mime: str = "video/mp4", *, token: str | None = None) -> str:
     token = token or secrets.token_hex(32)
+    size = data.seek(0, 2)
     evicted = []
     with _lock:
-        owned = [key for key, (_, name, _, _) in _clips.items() if name == owner]
+        owned = [key for key, clip in _clips.items() if clip.owner == owner]
         if len(owned) >= 4:
-            evicted.append(_clips.pop(owned[0])[2])
-        size = data.seek(0, 2)
+            evicted.append(_clips.pop(owned[0]))
         while _clips and (len(_clips) >= 8 or
-                          size + sum(f.seek(0, 2) for _, _, f, _ in _clips.values()) > _CACHE_BYTES):
-            evicted.append(_clips.pop(next(iter(_clips)))[2])
-        _clips[token] = time.monotonic() + _TTL, owner, data, mime
-    for file in evicted:
-        _close_temp(file)
-    asyncio.get_running_loop().call_later(_TTL, _expire, token)
+                          size + sum(clip.size for clip in _clips.values()) > _CACHE_BYTES):
+            evicted.append(_clips.pop(next(iter(_clips))))
+        _clips[token] = _Clip(time.monotonic() + _TTL, owner, data, mime, size)
+    loop = asyncio.get_running_loop()
+    for clip in evicted:
+        loop.run_in_executor(None, clip.close)
+    loop.call_later(_TTL, _expire, token)
     return token
 
 
 def video_mime(token: str) -> str | None:
     with _lock:
         item = _clips.get(token)
-        return item[3] if item and item[0] > time.monotonic() else None
+        return item.mime if item and item.expires > time.monotonic() else None
 
 
 def video_size(token: str, owner: str | None = None) -> int | None:
     with _lock:
         item = _clips.get(token)
-        if not item or item[0] <= time.monotonic() or (owner is not None and item[1] != owner):
+        if not item or item.expires <= time.monotonic() or (owner is not None and item.owner != owner):
             return None
-        return item[2].seek(0, 2)
+        return item.size
 
 
 def read_chunk(token: str, offset: int, count: int) -> bytes:
     with _lock:
         item = _clips.get(token)
-        if not item or item[0] <= time.monotonic():
+    if not item:
+        return b""
+    with item.lock:
+        if item.expires <= time.monotonic() or item.data.closed:
             return b""
-        item[2].seek(offset)
-        return item[2].read(min(count, VIDEO_CHUNK))
+        item.data.seek(offset)
+        return item.data.read(min(count, VIDEO_CHUNK))
 
 
 def _close_temp(file: BinaryIO) -> None:
