@@ -204,6 +204,33 @@ def test_stale_unconfirmed_expiry_does_not_remove_reused_key(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_video_eviction_retries_when_executor_rejects_close(monkeypatch):
+    import asyncio
+    from unittest.mock import Mock
+
+    from plugin.core import video_store
+
+    monkeypatch.setattr(video_store, "_clips", {})
+    monkeypatch.setattr(video_store, "_CACHE_BYTES", 1)
+    old, new = BytesIO(b"a"), BytesIO(b"b")
+    video_store._publish("a", old)
+    loop = asyncio.get_running_loop()
+    with monkeypatch.context() as patch:
+        timer = Mock()
+        patch.setattr(loop, "call_later", timer)
+        patch.setattr(loop, "run_in_executor", Mock(side_effect=RuntimeError))
+        token = video_store._publish("b", new)
+        expiry, retry = timer.call_args_list
+        assert expiry.args == (video_store._TTL, video_store._expire, token)
+        assert video_store.video_size(token) == 1
+    retry.args[1](*retry.args[2:])
+    video_store._expire(token)
+    async with asyncio.timeout(2):
+        while not (old.closed and new.closed):
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
 async def test_slow_video_read_does_not_block_other_clips(monkeypatch):
     import asyncio
     import threading

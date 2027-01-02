@@ -35,6 +35,7 @@ _lock = threading.Lock()
 _open_files: set[BinaryIO] = set()
 _open_files_lock = threading.Lock()
 
+# Bounds published clips. Retired files still occupy disk until their workers close them.
 _CACHE_BYTES = 2 * 1024**3
 _TTL = 3600
 
@@ -148,11 +149,20 @@ def _validate(
         return _validate(output, "video/" + target, source_rate=float(video.average_rate))
 
 
+def _schedule_close(clip: _Clip) -> None:
+    loop = asyncio.get_running_loop()
+    try:
+        loop.run_in_executor(None, clip.close)
+    except RuntimeError:
+        # A transient executor failure must not abort publication or block the loop.
+        loop.call_later(1, _schedule_close, clip)
+
+
 def _expire(token: str) -> None:
     with _lock:
         record = _clips.pop(token, None)
     if record:
-        asyncio.get_running_loop().run_in_executor(None, record.close)
+        _schedule_close(record)
 
 
 def _publish(owner: str, data: BinaryIO, mime: str = "video/mp4", *, token: str | None = None) -> str:
@@ -167,10 +177,9 @@ def _publish(owner: str, data: BinaryIO, mime: str = "video/mp4", *, token: str 
                           size + sum(clip.size for clip in _clips.values()) > _CACHE_BYTES):
             evicted.append(_clips.pop(next(iter(_clips))))
         _clips[token] = _Clip(time.monotonic() + _TTL, owner, data, mime, size)
-    loop = asyncio.get_running_loop()
+    asyncio.get_running_loop().call_later(_TTL, _expire, token)
     for clip in evicted:
-        loop.run_in_executor(None, clip.close)
-    loop.call_later(_TTL, _expire, token)
+        _schedule_close(clip)
     return token
 
 

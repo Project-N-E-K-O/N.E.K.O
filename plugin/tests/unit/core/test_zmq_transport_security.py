@@ -95,8 +95,11 @@ async def test_video_upload_interrupts_pending_reply_on_cross_thread_close(monke
 
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["timeout", "cancel", "close"])
-async def test_video_upload_drains_stream_read_before_return(monkeypatch, stop):
+@pytest.mark.parametrize(("stop", "operation"), [
+    ("timeout", "size"), ("timeout", "rewind"), ("timeout", "read"),
+    ("cancel", "read"), ("close", "read"),
+])
+async def test_video_upload_drains_stream_io_before_return(monkeypatch, stop, operation):
     from io import BytesIO
     from unittest.mock import AsyncMock, MagicMock
 
@@ -117,9 +120,19 @@ async def test_video_upload_drains_stream_read_before_return(monkeypatch, stop):
     finished = threading.Event()
 
     class SlowStream(BytesIO):
-        def read(self, count):
+        def block(self):
             loop.call_soon_threadsafe(started.set)
             assert resume.wait(5)
+
+        def seek(self, offset, whence=0):
+            if operation == ("size" if whence == 2 else "rewind"):
+                self.block()
+                finished.set()
+            return super().seek(offset, whence)
+
+        def read(self, count):
+            if operation == "read":
+                self.block()
             chunk = super().read(count)
             finished.set()
             return chunk

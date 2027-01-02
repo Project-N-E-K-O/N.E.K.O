@@ -1020,21 +1020,21 @@ class ChildTransport:
 
         if self._closed or not self.video_endpoint:
             raise RuntimeError("video transport unavailable")
-        if isinstance(data, bytes):
-            size = len(data)
-        else:
-            size = data.seek(0, 2)
-            data.seek(0)
-        if not 0 < size <= MAX_VIDEO_BYTES:
-            raise ValueError("video must be between 1 byte and 512 MiB")
-        format_id = bytes([VIDEO_INPUTS.index(mime)])
-        request_key = secrets.token_bytes(16)
-        prefix = self._uplink_token.encode() + b":" + request_key
-        with zmq.asyncio.Context.instance().socket(zmq.REQ) as sock:
-            sock.setsockopt(zmq.LINGER, 0)
-            sock.setsockopt(zmq.MAXMSGSIZE, 512)
-            sock.connect(self.video_endpoint)
-            async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout):
+            if isinstance(data, bytes):
+                size = len(data)
+            else:
+                size = await _run_file_operation(data.seek, 0, 2)
+                await _run_file_operation(data.seek, 0)
+            if not 0 < size <= MAX_VIDEO_BYTES:
+                raise ValueError("video must be between 1 byte and 512 MiB")
+            format_id = bytes([VIDEO_INPUTS.index(mime)])
+            request_key = secrets.token_bytes(16)
+            prefix = self._uplink_token.encode() + b":" + request_key
+            with zmq.asyncio.Context.instance().socket(zmq.REQ) as sock:
+                sock.setsockopt(zmq.LINGER, 0)
+                sock.setsockopt(zmq.MAXMSGSIZE, 512)
+                sock.connect(self.video_endpoint)
                 for offset in range(0, size, VIDEO_CHUNK):
                     if self._closed:
                         raise RuntimeError("video transport closed during upload")
