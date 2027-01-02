@@ -80,14 +80,14 @@ jobs:
           echo "neko-checkout-ref=${CANONICAL_NEKO_REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout plugin repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: plugin-repo
           persist-credentials: false
 
       - name: Checkout N.E.K.O
         id: neko
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.NEKO_REPOSITORY }}
           ref: ${{ steps.validate.outputs.neko-checkout-ref }}
@@ -300,14 +300,14 @@ jobs:
           echo "neko-checkout-ref=${CANONICAL_NEKO_REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout plugin repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: plugin-repo
           persist-credentials: false
 
       - name: Checkout N.E.K.O
         id: neko
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.NEKO_REPOSITORY }}
           ref: ${{ steps.validate.outputs.neko-checkout-ref }}

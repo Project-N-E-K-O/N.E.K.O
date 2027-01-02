@@ -93,7 +93,7 @@ jobs:
       # Most cancelled runs on main were superseded while queued. Filter them
       # here, before the issue lock: its group keeps one pending job, so a run
       # with nothing to report would push a waiting report out of the queue.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.workflow_run.conclusion == 'cancelled'
         with:
           sparse-checkout: scripts/ci
@@ -119,7 +119,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Default branch code, never the reported run's commit.
           sparse-checkout: scripts/ci
