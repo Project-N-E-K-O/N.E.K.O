@@ -24,6 +24,9 @@ class _Logger:
     def debug(self, *_args: object, **_kwargs: object) -> None:
         return None
 
+    def warning(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
 
 class _ImageTransport:
     def __init__(
