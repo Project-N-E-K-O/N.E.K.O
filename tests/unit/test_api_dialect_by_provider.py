@@ -83,8 +83,13 @@ def _legacy_focus_extra_body(model: str, base_url: str | None = None) -> dict | 
     return copy.deepcopy(enabled) if enabled else None
 
 
+# AI API joined after the dialect switch, so the address rules have no row for it. Its effort
+# table names a bare registry id, which the comparison below covers.
+_ROUTERS_AFTER_DIALECT_SWITCH = {'https://api.aiapi.network/v1': P.ROUTER_REASONING['aiapi_network']}
+
+
 def _legacy_rewrite_router_reasoning(base_url, model, extra_body):
-    config = L.legacy_router_reasoning_config(base_url)
+    config = L.legacy_router_reasoning_config(base_url) or _ROUTERS_AFTER_DIALECT_SWITCH.get(base_url)
     if config is None or not extra_body:
         return extra_body, None
     effort = None

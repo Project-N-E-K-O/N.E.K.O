@@ -20,6 +20,7 @@ MARTLLM = 'https://api.martllm.com/v1'
 WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
 NODECODE = 'https://api.nodecode.ai/v1'
 HOPSCOTCH = 'https://api.hopscotchlabs.ai/v1'
+AIAPI_NETWORK = 'https://api.aiapi.network/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
 GLM_CODING_PLAN = 'https://open.bigmodel.cn/api/coding/paas/v4'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
@@ -29,7 +30,7 @@ _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
     ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', NODECODE: 'nodecode',
     HOPSCOTCH: 'hopscotch', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
-    GLM_CODING_PLAN: 'glm_coding_plan',
+    GLM_CODING_PLAN: 'glm_coding_plan', AIAPI_NETWORK: 'aiapi_network',
 }
 
 
@@ -696,3 +697,47 @@ def test_hopscotch_maps_only_measured_glm_ids():
         bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
         assert 'thinking' not in bodies[0]
         assert 'reasoning_effort' not in bodies[0]
+
+
+@pytest.mark.unit
+def test_aiapi_network_default_model_sends_top_level_effort():
+    """AI API (aiapi.network) follows reasoning_effort=none reliably, thinking:{type:disabled} not, so
+    deepseek-v4.1-flash (every slot's default) gets a top-level effort: none on regular turns, low on
+    Focus, also with tools. Background memory calls send no thinking field and keep native thinking.
+
+    Measured 2026-12-31 on api.aiapi.network with a long-answer prompt and a cap of 40:
+      - cap: all 42 non-streamed answers stopped at completion_tokens 40 with finish_reason length,
+        under max_completion_tokens and under max_tokens, thinking on or off. The 4 streamed ones also
+        ended with length (no usage requested). So the default cap field stays.
+      - thinking:{type:disabled}, not streamed: 40 reasoning tokens and no text in 7 of 7 with
+        max_completion_tokens and in 3 of 7 with max_tokens.
+      - reasoning_effort=none, alone or with thinking disabled: text and no reasoning in 20 of 20
+        (17 reported 0 reasoning tokens, 3 left the count out).
+    Measured 2026-12-30 through the app, before this row: 48 reasoning tokens on one Focus turn with
+    thinking:{type:enabled}. 2026-12-31, reasoning_effort=low: 93 on one Focus turn."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+    from utils.decision_client.schema import infer_decision_protocol
+
+    profile = DEFAULT_ASSIST_API_PROFILES['aiapi_network']
+    assert profile['OPENROUTER_URL'] == AIAPI_NETWORK
+    model = 'deepseek-v4.1-flash'
+    assert {value for key, value in profile.items() if key.endswith('_MODEL')} == {model}
+    dialect = _dialect(AIAPI_NETWORK)
+    # The endpoint has no decision route, so the decision slot must stay on chat completions.
+    assert infer_decision_protocol(
+        model, AIAPI_NETWORK, dialect=dialect,
+        profile_protocol=profile['DECISION_PROTOCOL'], profile_model=model,
+    ) == 'chat_fallback'
+    focus = focus_extra_body(model, dialect)
+    tools = [{'type': 'function', 'function': {
+        'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
+    }}]
+    memory = P.memory_thinking_extra_body(dialect, 8192)
+    bodies, _ = _wire_bodies(model, AIAPI_NETWORK, (
+        {'max_completion_tokens': 40}, {'extra_body': focus}, {'tools': tools},
+        {'extra_body': focus, 'tools': tools}, {'extra_body': memory},
+    ))
+    assert [body.get('reasoning_effort') for body in bodies] == ['none', 'low', 'none', 'low', None]
+    assert all('thinking' not in body and 'enable_thinking' not in body for body in bodies)
+    assert P.get_token_limit_field(dialect) == 'max_completion_tokens'
+    assert bodies[0]['max_completion_tokens'] == 40 and 'max_tokens' not in bodies[0]

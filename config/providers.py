@@ -715,6 +715,17 @@ _HOPSCOTCH_REASONING = RouterReasoningConfig(
     },
     efforts=HOPSCOTCH_REASONING_EFFORT,
 )
+# AI API (api.aiapi.network/v1) lists deepseek-v4.1-flash, the default of every slot, under its
+# registry id. Observed (2026-12-31, long-answer prompt, cap 40, not streamed):
+#   - It thinks when no thinking field is sent. thinking:{type:disabled} returns 200 but is not
+#     reliable: 10 of 14 answers spent all 40 tokens on reasoning and had no text.
+#   - Top-level reasoning_effort=none gave text and no reasoning in 20 of 20.
+#   - max_completion_tokens and max_tokens both cap reasoning + answer.
+# The Focus effort low follows the other DeepSeek rows. Observed once: 93 reasoning tokens, then an answer.
+AIAPI_NETWORK_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "deepseek-v4.1-flash": ("none", "low"),
+}
+_AIAPI_NETWORK_REASONING = RouterReasoningConfig(efforts=AIAPI_NETWORK_REASONING_EFFORT)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -746,6 +757,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "martllm": _MARTLLM_REASONING,
     "worldrouter": _WORLDROUTER_REASONING,
     "hopscotch": _HOPSCOTCH_REASONING,
+    "aiapi_network": _AIAPI_NETWORK_REASONING,
     "tencent_token_plan": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama_cloud": _LOWERCASE_MINIMAX_REASONING,
     "opencode_go": _LOWERCASE_MINIMAX_REASONING,

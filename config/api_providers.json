@@ -460,6 +460,19 @@
       "vision_model": "z-ai/glm-5.3-flash",
       "agent_model": "z-ai/glm-5.3-flash"
     },
+    "aiapi_network": {
+      "key": "aiapi_network",
+      "name": "AI API - aiapi.network",
+      "description": "模型聚合网关，OpenAI 兼容接口，国内版不支持",
+      "openrouter_url": "https://api.aiapi.network/v1",
+      "conversation_model": "deepseek-v4.1-flash",
+      "memory_model": "deepseek-v4.1-flash",
+      "recognition_model": "deepseek-v4.1-flash",
+      "decision_model": "deepseek-v4.1-flash",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "deepseek-v4.1-flash",
+      "agent_model": "deepseek-v4.1-flash"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni",
@@ -547,6 +560,7 @@
     "worldrouter": "ASSIST_API_KEY_WORLDROUTER",
     "nodecode": "ASSIST_API_KEY_NODECODE",
     "hopscotch": "ASSIST_API_KEY_HOPSCOTCH",
+    "aiapi_network": "ASSIST_API_KEY_AIAPI_NETWORK",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -660,6 +674,10 @@
     },
     "hopscotch": {
       "config_field": "assistApiKeyHopscotch",
+      "restricted": true
+    },
+    "aiapi_network": {
+      "config_field": "assistApiKeyAiapiNetwork",
       "restricted": true
     },
     "vllm_omni": {

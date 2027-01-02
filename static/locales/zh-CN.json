@@ -2073,6 +2073,7 @@
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
             "hopscotch": "Hopscotch",
+            "aiapi_network": "AI API - aiapi.network",
             "vllm_omni": "vLLM-Omni",
             "gptsovits": "GPT-SoVITS"
         },
@@ -2165,6 +2166,7 @@
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
             "hopscotch": "Hopscotch",
+            "aiapi_network": "AI API - aiapi.network",
             "vllm_omni": "vLLM-Omni"
         },
         "freeVersionNoApiKey": "免费版无需API Key",

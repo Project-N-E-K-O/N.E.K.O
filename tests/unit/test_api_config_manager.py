@@ -73,6 +73,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
         'assistApiKeyNodecode': 'ASSIST_API_KEY_NODECODE',
         'assistApiKeyHopscotch': 'ASSIST_API_KEY_HOPSCOTCH',
+        'assistApiKeyAiapiNetwork': 'ASSIST_API_KEY_AIAPI_NETWORK',
     }
 
     @pytest.mark.unit
@@ -685,6 +686,34 @@ class TestHopscotchResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+class TestAiapiNetworkResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('an_key', ['', 'sk-an-dedicated-test'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, an_key,
+    ):
+        """Resolve each AI API (aiapi.network) task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'aiapi_network',
+            'assistApiKeyAiapiNetwork': an_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_AIAPI_NETWORK'] == an_key
+        assert cfg['OPENROUTER_API_KEY'] == an_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == an_key
+        for task in ('conversation', 'memory', 'recognition', 'decision', 'vision', 'agent'):
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == an_key, task
+            assert resolved['base_url'] == 'https://api.aiapi.network/v1', task
+            assert resolved['model'] == 'deepseek-v4.1-flash', task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
 class TestAssistOnlyKeyIsolation:
     """coreApiKey always belongs to another vendor when the assist provider is assist-only."""
 
@@ -692,7 +721,7 @@ class TestAssistOnlyKeyIsolation:
     def test_catalog_has_assist_only_providers(self):
         assert {
             'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
-            'martllm', 'worldrouter', 'nodecode', 'hopscotch',
+            'martllm', 'worldrouter', 'nodecode', 'hopscotch', 'aiapi_network',
         } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
@@ -1336,6 +1365,7 @@ class TestProviderExclusion:
             'worldrouter',
             'nodecode',
             'hopscotch',
+            'aiapi_network',
             'elevenlabs',
             'qwen_intl',
             'minimax_intl',
