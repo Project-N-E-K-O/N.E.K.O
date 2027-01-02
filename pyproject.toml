@@ -57,7 +57,7 @@ dependencies = [
   "bilibili-api-dev==18.0.0a2",
   # Twitch read-only Helix/EventSub integration. OAuth Device Code Flow remains
   # in-tree because TwitchIO 3.2 does not expose the client-secret-free flow.
-  "twitchio==3.3.2",
+  "twitchio==3.3.3",
   "googletrans>=4.0.2",
   "translatepy",
   "tomli>=2.3.0",
